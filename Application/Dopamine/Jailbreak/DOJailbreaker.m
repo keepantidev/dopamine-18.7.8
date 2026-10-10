@@ -38,6 +38,17 @@
 #import <IOSurface/IOSurfaceRef.h>
 int posix_spawnattr_set_registered_ports_np(posix_spawnattr_t * __restrict attr, mach_port_t portarray[], uint32_t count);
 
+// ============================================================================
+// DIAGNOSTIC SAFETY GUARD
+// Set to 1 to build a "safe diagnostic" variant. The jailbreak still runs the
+// selected kernel exploit, builds the phys r/w primitive and elevates
+// privileges (proving whether the exploit actually works on this device), then
+// ABORTS *before* any bootstrap / /private/preboot write. The device cannot be
+// bricked and no restore/DFU is ever needed.
+// Set back to 0 for a normal jailbreak build.
+// ============================================================================
+#define DIAGNOSTIC_STOP_BEFORE_BOOTSTRAP 1
+
 #define kCFPreferencesNoContainer CFSTR("kCFPreferencesNoContainer")
 void _CFPreferencesSetValueWithContainer(CFStringRef key, CFPropertyListRef value, CFStringRef applicationID, CFStringRef userName, CFStringRef hostName, CFStringRef containerPath);
 Boolean _CFPreferencesSynchronizeWithContainer(CFStringRef applicationID, CFStringRef userName, CFStringRef hostName, CFStringRef containerPath);
@@ -62,6 +73,7 @@ typedef NS_ENUM(NSInteger, JBErrorCode) {
     JBErrorCodeFailedInitProtection          = -12,
     JBErrorCodeFailedInitFakeLib             = -13,
     JBErrorCodeFailedDuplicateApps           = -14,
+    JBErrorCodeDiagnosticHalt                = -99,
 };
 
 @implementation DOJailbreaker
@@ -612,6 +624,24 @@ void *boomerang_server(struct boomerang_info *info)
     *errOut = [self elevatePrivileges];
 
     if (*errOut) return;
+
+#if DIAGNOSTIC_STOP_BEFORE_BOOTSTRAP
+    // Kernel exploit + phys r/w primitive + privilege escalation all succeeded.
+    // Halt here, before any bootstrap / /private/preboot write, so the device
+    // cannot be bricked.
+    {
+        NSString *diagMsg = [NSString stringWithFormat:@"DIAGNOSTIC MODE: kernel exploit and phys r/w succeeded, root gained (uid=%d, gid=%d). HALTING before any bootstrap / /private/preboot write. Device is safe and untouched.", getuid(), getgid()];
+        [[DOUIManager sharedInstance] sendLog:diagMsg debug:NO];
+        printf("[DIAGNOSTIC] %s\n", diagMsg.UTF8String);
+
+        [self cleanUpPostExploitation];
+
+        *errOut = [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeDiagnosticHalt userInfo:@{NSLocalizedDescriptionKey: diagMsg}];
+        *showLogs = YES;
+        return;
+    }
+#endif
+
     *errOut = [self showNonDefaultSystemApps];
     if (*errOut) {
         [self cleanUpPostExploitation];
