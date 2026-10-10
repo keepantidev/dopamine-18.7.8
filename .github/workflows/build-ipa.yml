@@ -30,13 +30,19 @@ jobs:
 
       - name: Fetch dependencies
         # This source drop shipped without git submodules populated; pull the
-        # exact upstream repositories the BaseBin build needs.
+        # exact upstream commits that Dopamine 3.0.10 pins in .gitmodules.
         run: |
           set -x
-          git clone --recursive --depth 1 https://github.com/opa334/ChOma BaseBin/ChOma
-          git clone --recursive --depth 1 https://github.com/opa334/XPF BaseBin/XPF
-          git clone --recursive --depth 1 https://github.com/opa334/opainject BaseBin/opainject
-          git clone --recursive --depth 1 https://github.com/opa334/litehook BaseBin/_external/modules/litehook
+          mkdir -p BaseBin/_external/modules
+          fetch() {
+            git clone --recursive "$1" "$2"
+            git -C "$2" checkout "$3"
+            git -C "$2" submodule update --init --recursive
+          }
+          fetch https://github.com/opa334/ChOma     BaseBin/ChOma                      7dccded6bc17081c08f5f5cdbd7a4b051543a825
+          fetch https://github.com/opa334/XPF       BaseBin/XPF                        9e12b8faa7444f6fe7f699aec6b6c96d151455d3
+          fetch https://github.com/opa334/opainject BaseBin/opainject                  849bb296ea8bc0643a2966485ea3c3c96ebdcd5b
+          fetch https://github.com/opa334/litehook  BaseBin/_external/modules/litehook  0d9d17afc011d2a8dfe67a4f7803ff99143d0f0d
 
       - name: Install Procursus
         uses: dhinakg/procursus-action@main
