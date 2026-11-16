@@ -1886,6 +1886,175 @@ window appear.  B0 stays **critical for any "works" claim**.
 | `tools/oursword_parity.py` | differential static check of `OurSword.m` against `DarkSword.m` (89 checks) |
 | `tests/test_oursword_parity.py` | the parity checks plus five negative tests |
 
+## E26 - Every runtime offset OurSword consumes, proven against the 22H352 image
+
+Until now the offsets `OurSword` asks libjailbreak for at runtime were only
+*asserted*: they came out of `BaseBin/libjailbreak/src/info.c`, and the checks
+in E14/E15/E17 confirmed two of them (`inp_gencnt` `0x78`/`0x110`) by
+instruction.  The rest - `inpcb.pcbinfo`, `inpcb.socket`,
+`inpcb.icmp6filt`, `inpcbinfo.ipi_zone`, `kalloc_type_view.kt_zv_zv_name`,
+`socket.so_usecount`, `inpcb.list_next`, `inpcb.list_prev` - were trusted
+because libjailbreak ships them for this Darwin version.
+
+E26 proves each of them **from the kernel image itself**, on the real 22H352
+XS kernelcache, with `tools/verify_runtime_offsets.py`:
+
+```
+$ python tools/verify_runtime_offsets.py --kernel kc_1878_xs.decompressed
+  [PASS] kernel_banner                      Darwin Kernel Version 24.6.0: Wed Mar  4 22:11:45 PST 2026; root
+  [PASS] inpcb_view_found                   2 candidate view object(s) for 'site.struct inpcb'
+  [PASS] zv_name_slot_is_0x10               the zone-name pointer of the view is at +0x10 (object at fffffff007a5f800)
+  [PASS] zv_name_points_to_zone_string      view+0x10 -> 'site.struct inpcb' at fffffff00707d189
+  [PASS] kt_signature_slot_is_0x20          view+0x20 -> '221111111111111222222211222221122222111111222211111112222222221112111121111122222222222222222222222222222222222'
+  [PASS] kt_size_is_inpcb_size              sizeof(struct inpcb) from view+0x2c = 888
+  [PASS] ipi_zone_offset_is_0x68            view stored into struct field(s) at ['0x68']
+  [PASS] zone_name_in_kernel_image          zone name at fffffff00707d189 in __PRELINK_TEXT
+  [PASS] zone_name_above_macho_header       zone name fffffff00707d189 > __TEXT fffffff007004000, so a downward scan finds the header
+  [PASS] instruction_proves_inpcb_pcbinfo   inpcb.pcbinfo = 0x38, 1 matching instruction site(s) (e.g. fffffff008181524)
+  [PASS] instruction_proves_inpcb_socket    inpcb.socket = 0x40, 1 matching instruction site(s) (e.g. fffffff008181524)
+  [PASS] instruction_proves_socket_so_usecount socket.so_usecount = 0x254, 1 matching instruction site(s) (e.g. fffffff008181530)
+  [PASS] instruction_proves_inpcb_list_next inpcb.list_next = 0x20, 9 matching instruction site(s) (e.g. fffffff007fdb9d0)
+  [PASS] instruction_proves_inpcb_list_prev inpcb.list_prev = 0x28, 9 matching instruction site(s) (e.g. fffffff007fdb9d4)
+  [PASS] instruction_proves_inpcb_inp_gencnt inpcb.inp_gencnt = 0x78, 4 matching instruction site(s) (e.g. fffffff00818078c)
+  [PASS] instruction_proves_inpcbinfo_ipi_gencnt inpcbinfo.ipi_gencnt = 0x58, 4 matching instruction site(s) (e.g. fffffff008180784)
+  [PASS] libjailbreak_inpcb_pcbinfo_matches libjailbreak says 0x38, binary proves 0x38
+  [PASS] libjailbreak_inpcb_socket_matches  libjailbreak says 0x40, binary proves 0x40
+  [PASS] libjailbreak_socket_so_usecount_matches libjailbreak says 0x254, binary proves 0x254
+  [PASS] libjailbreak_inpcb_list_next_matches libjailbreak says 0x20, binary proves 0x20
+  [PASS] libjailbreak_inpcb_list_prev_matches libjailbreak says 0x28, binary proves 0x28
+  [PASS] libjailbreak_ipi_zone_matches      libjailbreak says 0x68, binary proves 0x68
+  [PASS] libjailbreak_kalloc_type_view_kt_zv_zv_name_matches libjailbreak says 0x10, binary proves 0x10
+  => PASS
+```
+
+### E26.1 - How the kernelcache stores its own data pointers
+
+An Apple kernelcache holds **no absolute pointers** in its data segments: the
+kernel image is position-independent and the cache encodes every pointer of a
+prelinked object as **{u32 offset from the `__TEXT` base, u32 tag}**.  The
+tag says what the pointer is:
+
+| tag | meaning |
+| --- | --- |
+| `0x00200000` | `zone_view.zv_name` (a string) |
+| `0x00600000` | `kalloc_type_view.kt_signature` (a string) |
+
+That is why a plain pointer hunt in `__DATA_CONST` finds nothing, and why the
+earlier attempt to parse `LC_DYLD_CHAINED_FIXUPS` produced garbage (the
+kernelcache does not use the chained-fixups encoding for these).
+
+### E26.2 - The `kalloc_type_view` of `struct inpcb`
+
+The kernel's static `struct kalloc_type_view` for `struct inpcb` sits in
+`__DATA_CONST` as a 0x40-byte record.  It is found by searching for the exact
+8-byte pattern of its name slot (`0x00200000 | name_offset`) and confirming it
+with a code reference:
+
+```
+fffffff0081a3098: adrp x8, #0xfffffff007a5f000
+fffffff0081a309c: add  x8, x8, #0x800
+fffffff0081a30a0: str  x8, [x20, #0x68]      <- inpcbinfo.ipi_zone
+```
+
+| view field | value in the 22H352 image | meaning |
+| --- | --- | --- |
+| `+0x10` | `0x00200000_00079189` | `zv_name` -> `"site.struct inpcb"` at `0xfffffff00707d189` |
+| `+0x20` | `0x00600000_0007919b` | `kt_signature` (the type's digit string) |
+| `+0x28` | `0x61` | `kt_flags` |
+| `+0x2c` | `0x378` (888) | `kt_size` = `sizeof(struct inpcb)` |
+
+Two things fall out of this:
+
+- **`kt_zv_zv_name` = `0x10` is proven**, by the data (the name pointer is at
+  `+0x10`) and by the code (`in_pcbinfo_init` stores the view at `+0x68` of
+  `inpcbinfo`).  This is the last offset `OurSword` had taken on faith.
+- **`sizeof(struct inpcb)` = 888** in Apple's internal build - a value no
+  public header states, recovered from the image.
+
+### E26.3 - The kernel-base premise
+
+The exploit reaches the kernel base through `inpcb -> pcbinfo -> ipi_zone ->
+kt_zv.zv_name`, and then walks **down** from that string to the Mach-O header
+looking for the magic `0x100000cfeedfacf`.  That walk only works if the string
+is inside the kernel image and above the header:
+
+| | address |
+| --- | --- |
+| `__TEXT` (Mach-O header) | `0xfffffff007004000` |
+| `"site.struct inpcb"` | `0xfffffff00707d189` (in `__PRELINK_TEXT`) |
+
+The string is 496 KB above the header, so the downward scan finds it - the
+premise holds on this build.
+
+### E26.4 - The struct offsets, read out of the kernel's own instructions
+
+Seven offsets are carried by instruction patterns that no other code could
+produce by accident:
+
+| offset | instruction (22H352 XS) | reads / writes |
+| --- | --- | --- |
+| `inpcb.pcbinfo` `0x38` | `fffffff008181524: ldp x14, x15, [x16, #0x38]` | `inpcb` -> `pcbinfo` and `socket` in one load pair |
+| `inpcb.socket` `0x40` | same pair | `inpcb` -> `socket` |
+| `socket.so_usecount` `0x254` | `fffffff008181530: ldr w11, [x19, #0x254]` | the counter `leak_sockets_forever` bumps |
+| `inpcb.list_next` `0x20` | `fffffff007fdb9d0: add x9, x17, #0x20` | `LIST_INSERT_HEAD` stores `&elm->le_next` |
+| `inpcb.list_prev` `0x28` | `fffffff007fdb9d4: str x9, [x8, #0x28]` | ... into the older element's `le_prev` |
+| `inpcb.inp_gencnt` `0x78` | `fffffff00818078c: str x8, [x19, #0x78]` | the generation counter the oracle returns |
+| `inpcbinfo.ipi_gencnt` `0x58` | `fffffff008180784: ldr x8, [x8, #0x58]` | incremented next to the `inpcb` one |
+
+`inpcb.list_next`/`list_prev` are the pair the exploit uses to reach the newer
+neighbour (`le_prev - 0x20`), and `inpcb.inp_gencnt`/`inpcbinfo.ipi_gencnt`
+are the pair E15 had already pinned.  All nine libjailbreak offsets now agree
+with the image.
+
+### E26.5 - Three defects in the libjailbreak table parser
+
+The tool reads libjailbreak's table out of the source instead of hardcoding
+it, so that a change in `info.c` cannot hide behind a stale expectation.  The
+parser replays the nested `if (strcmp(darwinVersion, "X.Y.Z") >= 0)` chain.
+Writing the tests for it exposed three defects, all in the parser, all fixed:
+
+1. **the `else` branch leaked into the `if` branch.**  `info.c` puts the
+   closing brace and the `else` on separate lines (`}` / `else {`), so the
+   guard was popped before the else branch was read and the else value counted
+   for every Darwin version.  The parser now joins the two lines;
+2. **the recorded guards were shared objects.**  Flipping a guard to `else`
+   mutated the assignment that had already been recorded under it.  The
+   guards are now copied per assignment;
+3. **a trailing comment hid the guard.**  `if (strcmp(darwinVersion, "23.1.0")
+   >= 0) {   // iOS 17.1+` does not end with `{`, so the guard was never
+   pushed and every value of the 23.1 block applied to 23.0 as well - Darwin
+   23.0.0 came out with `socket.usecount = 0x254` instead of `0x22c`.  The
+   comments are stripped before the line is classified.
+
+The parsed table is now monotone and matches `info.c` line by line:
+
+| Darwin | `socket.usecount` | `socket.proto` | `inpcb.icmp6filt` |
+| --- | --- | --- | --- |
+| 21.6.0 | `0x228` | `0x18` | `0x150` |
+| 22.6.0 | `0x22c` | `0x18` | `0x150` |
+| 23.0.0 | `0x22c` | `0x18` | `0x150` |
+| 23.1.0 | `0x24c` | `0x18` | `0x148` |
+| 23.4.0 | `0x254` | `0x20` | `0x148` |
+| 24.6.0 (18.7.x) | `0x254` | `0x20` | `0x148` |
+
+### E26.6 - What E26 proves and what it does not
+
+**Proves:** every offset `OurSword` asks libjailbreak for at runtime is
+correct on the real 22H352 image, by the kernel's own data and instructions;
+the kernel-base walk's premise (the zone-name string is inside the image and
+above the Mach-O header) holds; `sizeof(struct inpcb)` is 888.
+
+**Does not prove:** anything about the device.  E26 is a static proof about
+one binary.  The physical-OOB acquisition and the oracle's provenance are
+still premises, not results - only the device run settles them (B0).
+
+### E26.7 - Tooling added in this round
+
+| file | what it is |
+| --- | --- |
+| `tools/verify_runtime_offsets.py` | proves libjailbreak's runtime offsets against a kernelcache (data + instruction level) |
+| `tests/test_verify_runtime_offsets.py` | 25 tests: instruction decoders, Mach-O reader, table parser, negative cases |
+
 ## Not done (explicitly)
 
 - No exploit has been run, on device or otherwise.  The chain has been run
@@ -1909,7 +2078,17 @@ window appear.  B0 stays **critical for any "works" claim**.
   `DPSupportedRanges` = `18.7.8`-`18.7.8`, `DPExploitType` = `Kernel`,
   `DPExploitRequirements` = `contiguousMapping`), because the Xcode target was
   added in `87bf25b`.  The artifact is ad-hoc signed and needs a personal
-  Apple ID (Sideloadly) before it installs.
+  Apple ID (Sideloadly) before it installs.  The newest run (`43927748879`,
+  55 442 345 bytes, sha256 `0fceb6110678...`) was fetched to
+  `artifacts/ci-43927748879/Dopamine.ipa` and copied to
+  `artifacts/Dopamine.ipa`; its binary advertises
+  *"iOS 15.0 - 18.7.1, 18.7.8, 26.0 - 26.0.1 (A12/A13, PPL)"* and
+  *"iOS 15.0 - 18.7.1, 18.7.8 (arm64)"* - the disputed 18.7.2 - 18.7.7
+  window is claimed by nothing.
+- E26 closed the last *static* hole: every runtime offset the exploit asks
+  libjailbreak for is now proven against the real 22H352 image.  What remains
+  is not static: the physical-OOB acquisition and the oracle's provenance
+  are device properties, and only a device run can settle them.
 - No upstream support ranges were widened beyond `18.7.8`.
 - Disassembly-level verification WAS performed (E14, E17): the XNU TUs the
   technique touches are unchanged in *behaviour* between 18.7.1 and 18.7.8

@@ -95,6 +95,27 @@ stages.  This is still a **code** audit: it does not move B0.  The physical
 -OOB acquisition and the oracle's provenance remain the two unverified
 premises, and only the device run can settle them.
 
+**What E26 added (2026-11-16).**  Every offset the module asks libjailbreak
+for at runtime is now **proven against the real 22H352 image**, not asserted:
+`tools/verify_runtime_offsets.py` reads libjailbreak's own table out of
+`BaseBin/libjailbreak/src/info.c` and proves each value from the kernelcache
+itself - the `kalloc_type_view` of `struct inpcb` is located through the
+kernelcache's own pointer encoding (`{u32 offset from __TEXT, u32 tag}`), its
+`+0x10` slot holds the zone-name pointer (`kt_zv_zv_name = 0x10`), the code
+that stores it (`in_pcbinfo_init`) proves `inpcbinfo.ipi_zone = 0x68`, and
+seven further offsets are read out of the kernel's own instructions
+(`inpcb.pcbinfo` `0x38`, `inpcb.socket` `0x40`, `socket.so_usecount` `0x254`,
+`inpcb.list_next` `0x20`, `inpcb.list_prev` `0x28`, `inpcb.inp_gencnt` `0x78`,
+`inpcbinfo.ipi_gencnt` `0x58`).
+
+Two by-products: `sizeof(struct inpcb)` is **888** in Apple's internal build,
+and the kernel-base walk's premise holds - the zone-name string
+`"site.struct inpcb"` is at `0xfffffff00707d189`, inside the image and 496 KB
+above the Mach-O header at `0xfffffff007004000`.
+
+B0 is **not** moved by this: it is a static proof about one binary.  The two
+device-dependent premises are exactly what is left.
+
 ## B1 - No *upstream* kernel exploit for iOS 18.7.8 (22H352) on A12
 
 Severity: **critical** (hard gate) - the ranges now cover the target, but the

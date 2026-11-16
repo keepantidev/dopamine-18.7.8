@@ -204,8 +204,8 @@ move device-level viability.
 | `research/blockers.md` | Ranked blockers and recommended next actions |
 | `research/experiment-log.md` | Chronological log with evidence levels |
 | `research/kernel-diff-22H31-vs-22H352.txt` | Generated 18.7.1-vs-18.7.8 kernelcache diff |
-| `artifacts/Dopamine.ipa` | CI-built IPA (run `43869468471`), ad-hoc signed |
-| `artifacts/ci-43893771268/Dopamine.ipa` | CI-built IPA (run `43893771268`), contains `OurSword` |
+| `artifacts/Dopamine.ipa` | CI-built IPA (run `43927748879`), ad-hoc signed |
+| `artifacts/ci-43927748879/Dopamine.ipa` | CI-built IPA (run `43927748879`), contains `OurSword` |
 | `tools/inspect_firmware.py` | Read-only port of the exploit-gating logic |
 | `tools/analyze_ipsw.py` | Read-only IPSW / kernelcache inspector |
 | `tools/fetch_kernelcache.py` | HTTP-Range extractor for the kernelcache |
@@ -245,6 +245,7 @@ move device-level viability.
 | `tools/pac_field_census.py` | Kernel-wide census of PAC-protected fields (discriminator, offset, count) + per-build diff |
 | `tools/pac_trap_sim.py` | Executes the kernel's real PAC-check bytes; shows `brk #0xc472` vs continue |
 | `tools/pmap_auth_sites.py` | The authenticated reads of one signed field, per function, diffed per build (pins a hardening to a release) |
+| `tools/verify_runtime_offsets.py` | Proves libjailbreak's runtime offsets against a kernelcache, by data and by instruction (E26) |
 | `.github/workflows/build-ipa.yml` | CI: builds `Dopamine.ipa` (macOS runner) |
 | `tests/` | Unit tests for the tools |
 
