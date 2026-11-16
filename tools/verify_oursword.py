@@ -163,8 +163,8 @@ def verify(oursword_m: Path = OURSWORD_M,
     devices = set(default.get("DPSupportedDevices", []))
     add("Info.plist devices == {A12, A13}", devices == {"A12", "A13"}, str(sorted(devices)))
     ranges = default.get("DPSupportedRanges", [])
-    add("Info.plist single range 18.7.2..18.7.8",
-        len(ranges) == 1 and ranges[0].get("Start") == "18.7.2" and ranges[0].get("End") == "18.7.8")
+    add("Info.plist single range 18.7.8..18.7.8",
+        len(ranges) == 1 and ranges[0].get("Start") == "18.7.8" and ranges[0].get("End") == "18.7.8")
     add("Info.plist requirements == [contiguousMapping]",
         plist.get("DPExploitRequirements") == ["contiguousMapping"])
 

@@ -94,7 +94,21 @@ class TestOurSword_registration(unittest.TestCase):
 
     def test_range_starts_after_1871(self):
         self.assertFalse(self._ours(version="18.7.1", build="22H31").supported)
-        self.assertTrue(self._ours(version="18.7.2", build="22H100").supported)
+        self.assertFalse(self._ours(version="18.7.2", build="22H100").supported)
+        self.assertTrue(self._ours(version="18.7.8", build="22H352").supported)
+        self.assertFalse(self._ours(version="18.7.10", build="22H374").supported)
+
+    def test_disputed_window_1872_to_1877_not_claimed(self):
+        # 18.7.2-18.7.7 is the window Apple broke A12 DarkSword in; nothing in
+        # this repo may advertise support for it.
+        for version, build in (("18.7.2", "22H100"), ("18.7.6", "22H320"),
+                               ("18.7.7", "22H340")):
+            self.assertFalse(self._ours(version=version, build=build).supported)
+            ex = load(version=version, build=build)
+            for name in ("ClearSword", "DarkSword"):
+                found = [e for e in ex if e.name == name]
+                self.assertEqual(len(found), 1)
+                self.assertFalse(found[0].supported, f"{name} claims {version}")
 
     def test_not_preferred_over_clears_word_at_1871(self):
         ex = load(version="18.7.1", build="22H31")
@@ -159,7 +173,13 @@ class TestRequirements(unittest.TestCase):
     def test_version_support_string_a12(self):
         self.assertEqual(
             inf.version_support_string(True, "A12"),
-            "iOS 15.0 - 18.7.8, 26.0 - 26.0.1 (A12/A13, PPL)",
+            "iOS 15.0 - 18.7.1, 18.7.8, 26.0 - 26.0.1 (A12/A13, PPL)",
+        )
+
+    def test_version_support_string_arm64(self):
+        self.assertEqual(
+            inf.version_support_string(False, "A12"),
+            "iOS 15.0 - 18.7.1, 18.7.8 (arm64)",
         )
 
 

@@ -242,9 +242,9 @@ def environment_is_supported(exploits: List[Exploit], is_arm64e: bool, version: 
 def version_support_string(is_arm64e: bool, cpu: str) -> str:
     if is_arm64e:
         if cpu in ("A12", "A13"):
-            return "iOS 15.0 - 18.7.8, 26.0 - 26.0.1 (A12/A13, PPL)"
+            return "iOS 15.0 - 18.7.1, 18.7.8, 26.0 - 26.0.1 (A12/A13, PPL)"
         return "iOS 15.0 - 17.3.1 (PPL) / iOS 17.0 - 17.3.1 (SPTM)"
-    return "iOS 15.0 - 18.7.8 (arm64)"
+    return "iOS 15.0 - 18.7.1, 18.7.8 (arm64)"
 
 
 def build_report(exploits_dir: Path, ctx: dict) -> str:
