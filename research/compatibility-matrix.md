@@ -95,6 +95,40 @@ If the A12 DarkSword break is inside the kernel, it is there.  If it is not in
 the kernel, it is in the AGX GPU firmware or the device tree (outside the
 kernelcache).  Off-device evidence cannot decide between the two.
 
+### What the 18.7.2 change actually is, after E20
+
+E20 executed the trap and named the fields, and it **corrects the framing
+above**: `brk #0xc472` is not a new 18.7.2 hardening - it is XNU's standard
+`AUTDA_DIVERSIFIED` failure trap (`osfmk/arm64/machine_routines_asm.h:119-130`),
+present at **37 328 sites in 18.7.1** and 37 338 in 18.7.8.
+
+What 18.7.2 added is **two more authenticated reads of `vm_map->pmap`**
+inside `vm_fault_internal` (3 traps -> 5).  The discriminator is computable
+from public data - clang's `ptrauth_string_discriminator` is SipHash-2-4 with
+a constant seed - so the guarded fields are named, not guessed:
+
+| field | discriminator | offset | 18.7.1 sites | 18.7.8 sites |
+| --- | --- | --- | --- | --- |
+| `vm_map->pmap` | `0x250c` | `0x40` | 178 | **180 (+2)** |
+| `task->map` | `0x5ef8` | `0x28` | 119 | 123 (+4) |
+
+Emulated on the kernel's own bytes (`tools/pac_trap_sim.py`), every one of
+these sites behaves identically:
+
+| the field holds | result |
+| --- | --- |
+| `NULL` | continue (`cbz` skips the check) |
+| a valid PAC | continue |
+| a plain pointer (a kernel write left one) | **`brk #0xc472` -> kernel panic** |
+| a PAC for another address | **`brk #0xc472` -> kernel panic** |
+| the *parent* pointer corrupted | poisoned pointer -> **data abort -> kernel panic** |
+
+So the 18.7.2 change is a **mechanism, not a mystery**: a kernel write that
+lands on `vm_map->pmap` (0x40) or `task->map` (0x28) turns the victim's next
+page fault into a kernel panic.  `tools/pac_field_census.py` enumerates all
+335 protected field types and 36 823 access sites with their offsets - the
+reachability list for any write primitive.
+
 ## Target: iPhone XS (A12, arm64e), iOS 18.7.8 (22H352)
 
 | Type | Available? | Selected |

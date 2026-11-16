@@ -909,6 +909,236 @@ clean, so if the breakage is in the kernelcache, it is in `vm_fault.c`.
 - The physical-OOB acquisition half and the GPU-resident patchfinder remain
   unmeasured.
 
+## E20 - The PAC trap executed: the discriminator algorithm, the guarded fields, and what the kernel does when a write lands on them
+
+E19 named the change (two `brk #0xc472` in `vm_fault.c`).  E20 answers the
+three questions E19 left open:
+
+1. **What exactly is protected** - which field, at which offset, with which
+   discriminator - and is the discriminator computable from public data?
+2. **Is the trap new in 18.7.2, or is it baseline XNU?**
+3. **What actually happens** when a kernel write lands on such a field -
+   simulated on the kernel's own bytes.
+
+### E20.1 - Tooling added in this round
+
+| Tool | What it does |
+| --- | --- |
+| `tools/ptrauth_discriminator.py` | Reproduces clang's `ptrauth_string_discriminator` and names XNU's signed-pointer types by discriminator |
+| `tools/pac_field_census.py` | Kernel-wide census of PAC-protected fields (discriminator, field offset, access count) + per-field diff between two kernelcaches |
+| `tools/pac_trap_sim.py` | Takes the **real instruction words** out of a kernel image and executes them in a small arm64 interpreter with a model of pointer authentication |
+
+### E20.2 - The discriminator is computable, and it checks out against three independent ground truths
+
+clang computes the 16-bit type discriminator of a signed pointer as a
+**SipHash-2-4** over the type string, with the constant seed
+`b5d4c9eb79104a796fec8b1b428781d4`, reduced as `(hash % 65535) + 1`
+(`clang/docs/PointerAuthentication.md:1269`).  The seed is consumed as two
+little-endian 64-bit words.
+
+`tools/ptrauth_discriminator.py` implements it, and three independent facts
+confirm the implementation:
+
+| type string | computed | ground truth |
+| --- | --- | --- |
+| `recover` | `0x1e02` | XNU's own hardcoded `PAC_DISCRIMINATOR_RECOVER` (`osfmk/arm64/proc_reg.h:2684`) |
+| `_vm_map.pmap` | `0x250c` | the discriminator the shipping 18.7.8 kernel uses at 180 access sites |
+| `task.map` | `0x5ef8` | the discriminator the shipping 18.7.8 kernel uses at 123 access sites |
+
+```
+> python tools/ptrauth_discriminator.py "recover" "_vm_map.pmap" "task.map"
+'recover'                            -> 0x1e02
+'_vm_map.pmap'                       -> 0x250c
+'task.map'                           -> 0x5ef8
+```
+
+So the `movk x17, #0x250c, lsl #48` in the kernel is not an opaque constant:
+it is the hash of the literal C type name, and the **name and the offset** of
+every PAC-protected field in the kernel can be recovered offline.  -> SOURCE-VERIFIED
+
+### E20.3 - The two fields the VM path touches, by name and by offset
+
+| field | discriminator | offset | sites (18.7.8) | XNU layout |
+| --- | --- | --- | --- | --- |
+| `vm_map->pmap` | `0x250c` | `0x40` | 180 (96 at `0x40`, 12 at `0x28`) | `osfmk/vm/vm_map_xnu.h:383` |
+| `task->map` | `0x5ef8` | `0x28` | 123 (104 at `0x28`, 1 at `0x78`) | `osfmk/kern/task.h:225` |
+
+The census reads the offset out of the kernel's own `ldr` - the histogram of
+`_vm_map.pmap` is dominated by `0x40` and of `task.map` by `0x28`, which is
+exactly what the public XNU headers say.  The offsets are therefore not
+inferred from a possibly-mismatched header: they are measured on the shipping
+image.  -> SOURCE-VERIFIED
+
+### E20.4 - The trap is baseline XNU; the 18.7.2 delta is two *more accesses*
+
+This corrects the framing of E19.4.  `brk #0xc472` is XNU's standard
+pointer-authentication failure trap, raised by the `AUTDA_DIVERSIFIED` macro
+(`osfmk/arm64/machine_routines_asm.h:119-130`):
+
+```
+BRK_AUTDA_FAILURE = 0xc472
+    ldr   x16, [xN, #0x40]      ; the signed pointer in the guarded field
+    cbz   x16, skip             ; NULL -> nothing to check
+    add   xM, xN, #0x40         ; modifier = address of the field
+    mov   x17, xM
+    movk  x17, #SALT, lsl #48   ; + the 16-bit type discriminator
+    autda x16, x17              ; authenticate
+    mov   x17, x16
+    xpacd x17                   ; strip -> raw pointer
+    cmp   x16, x17
+    b.eq  ok
+    brk   #0xc472               ; BRK_AUTDA_FAILURE -> kernel panic
+```
+
+It is **everywhere** in XNU, in every build measured here:
+
+| kernel | `brk #0xc472` sites | protected fields | `_vm_map.pmap` sites | `task.map` sites |
+| --- | --- | --- | --- | --- |
+| 18.7.1 | 37 328 | 335 | 178 | 119 |
+| 18.7.8 | 37 338 | 335 | **180 (+2)** | **123 (+4)** |
+
+```
+> python tools/pac_field_census.py --kernel kc_1871.decompressed --label 18.7.1 \
+      --kernel kc_1878_xs.decompressed --label 18.7.8 --diff
+=== fields whose access count changed: 18.7.1 -> 18.7.8 ===
+field                               18.7.1  18.7.8   delta
+task.map                               119     123      +4
+_vm_map.pmap                           178     180      +2
+fileproc.fp_glob                       265     266      +1
+fileglob.fg_ops                        241     242      +1
+?0xcda1                              31408   31407      -1
+mount.mnt_vnodecovered                   19      20      +1
+vnode.v_mount                          278     279      +1
+```
+
+And the delta is **localised to `vm_fault_internal`**: 3 PAC traps there in
+18.7.1, 5 in 18.7.8, all with the `_vm_map.pmap` discriminator; every other
+function of `vm_fault.c` has an identical trap count in both builds (2, 3, 2).
+
+| build | `vm_fault_internal` | trap sites |
+| --- | --- | --- |
+| 18.7.1 | `0xfffffff007f01cf8`-`0xfffffff007f048d8` | 3 (`0x…f020b8`, `0x…f02638`, `0x…f037b8`) |
+| 18.7.8 | `0xfffffff007f05e04`-`0xfffffff007f08d34` | 5 (`0x…f061ec`, `0x…f06774`, **`0x…f06d90`**, **`0x…f07730`**, `0x…f08700`) |
+
+The two new checks guard a pmap loaded from a **stack-held** `vm_map *`:
+
+```
+0xfffffff007f06d64: ldr     x8, [x28]          ; vm_map * from the frame
+0xfffffff007f06d68: ldr     x16, [x8, #0x40]   ; map->pmap
+0xfffffff007f06d6c: cbz     x16, #0xfffffff007f06dac
+0xfffffff007f06d70: add     x8, x8, #0x40      ; modifier = &map->pmap
+0xfffffff007f06d74: mov     x17, x8
+0xfffffff007f06d78: movk    x17, #0x250c, lsl #48
+0xfffffff007f06d7c: autda   x16, x17
+0xfffffff007f06d80: mov     x17, x16
+0xfffffff007f06d84: xpacd   x17
+0xfffffff007f06d88: cmp     x16, x17
+0xfffffff007f06d8c: b.eq    #0xfffffff007f06d94
+0xfffffff007f06d90: brk     #0xc472            <-- added in 18.7.2
+```
+
+The second new one (`0xfffffff007f07730`) has the identical shape.  -> SOURCE-VERIFIED
+
+**So the corrected statement is:** 18.7.2 did not introduce a new kind of
+check.  It added **two more authenticated reads of `vm_map->pmap`** inside
+`vm_fault_internal`, i.e. two more places where a corrupted pmap turns into a
+kernel panic instead of a silent wrong dereference.  The trap class itself has
+been in XNU all along, at 37 000+ sites.
+
+### E20.5 - The emulator: what the kernel actually does
+
+`tools/pac_trap_sim.py` loads the kernel's **real instruction words**, decodes
+them with capstone and executes them in a small arm64 interpreter with a model
+of pointer authentication (the cryptographic part is *modelled* - the PAC key
+is a per-boot secret that is not in a kernelcache - but the control flow, the
+branch and the trap are the kernel's own code).
+
+At the chained site `0xfffffff007e20700` of 18.7.8, which authenticates
+`task->map` and then `map->pmap`:
+
+```
+0xfffffff007e206c0: ldr    x8, [x27]              ; task->map
+0xfffffff007e206c4: mov    x16, x8
+0xfffffff007e206c8: mov    x17, x27
+0xfffffff007e206cc: movk   x17, #0x5ef8, lsl #48  ; "task.map"
+0xfffffff007e206d0: autda  x16, x17
+0xfffffff007e206d4: ldr    x8, [x16, #0x40]!     ; map->pmap
+0xfffffff007e206d8: cbz    x8, #0xfffffff007e207fc
+0xfffffff007e206dc: mov    x9, x16
+0xfffffff007e206e0: mov    x16, x8
+0xfffffff007e206e4: mov    x17, x9
+0xfffffff007e206e8: movk   x17, #0x250c, lsl #48  ; "_vm_map.pmap"
+0xfffffff007e206ec: autda  x16, x17
+0xfffffff007e206f0: mov    x17, x16
+0xfffffff007e206f4: xpacd  x17
+0xfffffff007e206f8: cmp    x16, x17
+0xfffffff007e206fc: b.eq   #0xfffffff007e20704
+0xfffffff007e20700: brk    #0xc472
+```
+
+The five scenarios, each one a different thing a kernel write can leave behind
+in a `__ptrauth` field:
+
+| scenario | what the field holds | result |
+| --- | --- | --- |
+| `null` | `NULL` | **continue** - `cbz` skips the check |
+| `valid` | a PAC for this address+type | **continue** - auth OK, `xpacd` == `cmp`, `b.eq` taken |
+| `raw` | a plain pointer, no PAC | **PANIC** - auth fails, `cmp` differs, `brk #0xc472` |
+| `moved` | a PAC for a different address | **PANIC** - `brk #0xc472` |
+| `parent` | the *parent* pointer (`task->map`) corrupted | **PANIC** - the parent auth fails, the pointer is poisoned, and the next `ldr x8, [x16, #0x40]!` is a **data abort** |
+
+The same five scenarios were run on the two **new 18.7.2 sites**
+(`0xfffffff007f06d90`, `0xfffffff007f07730`), on an existing 18.7.8 site
+(`0xfffffff007f061ec`) and on the **18.7.1** counterpart
+(`0xfffffff007f020b8`) - with the same verdicts everywhere, including in
+18.7.1, which is the proof that the trap is baseline and not a hardening.
+
+```
+> python tools/pac_trap_sim.py --kernel kc_1878_xs.decompressed --site 0xfffffff007e20700
+=== summary ===
+  null     -> continue
+  valid    -> continue
+  raw      -> PANIC
+  moved    -> PANIC
+  parent   -> PANIC
+```
+
+### E20.6 - What this means for the port
+
+- These are **read-side** checks.  They do not stop the write; they make the
+  **next read** of the field fatal.  A kernel write primitive that lands on a
+  `__ptrauth` field therefore does not produce "the kernel follows a wrong
+  pointer" (the classic primitive behaviour) - it produces an immediate
+  kernel panic, at the next page fault, on the victim's own thread.
+- The two fields the VM half of the technique walks are exactly
+  `vm_map->pmap` (offset `0x40`) and `task->map` (offset `0x28`), and the
+  18.7.2 change added two more checks on `vm_map->pmap` **inside
+  `vm_fault_internal`** - i.e. on the page-fault path, which is where the
+  physical-mapping half of the technique lives.
+- `tools/pac_field_census.py` is now the **reachability list** for any kernel
+  write primitive: 335 protected field types, 36 823 access sites, each with
+  its discriminator, its field offset and its count, diffable per build.  Any
+  write that can land on one of these offsets is a panic generator; every
+  offset that is *not* in the list is a candidate for a silent corruption.
+- For the port this converts E19's "suspect" into a **mechanism**: the 18.7.2
+  change is not a mystery, it is two extra traps on `vm_map->pmap` that make a
+  corrupted pmap fatal on the fault path.
+
+### E20.7 - What E20 does not prove
+
+- No exploit was executed and nothing was tested on hardware.  The PAC
+  cryptographic step is *modelled* (the key is per-boot and not in the
+  image); the branch and the trap are the kernel's own bytes.
+- Which XNU **source line** the two new 18.7.2 checks came from is still not
+  attributed: the shipping function is stripped, and the `__FILE__`-anchor
+  mapping does not place `vm_fault_internal` inside a named anchor span.
+- The census counts *read-side* checks only.  It does not prove that no
+  other kind of write-side protection exists.
+- The open question is unchanged and now precisely framed: **can OurSword's
+  write land on `vm_map->pmap` (0x40) or `task->map` (0x28)?**  That requires
+  the primitive's target computation, which is the next step - and it is
+  answerable offline, from the primitive's own code.
+
 ## Not done (explicitly)
 
 - No exploit has been run, on device or otherwise.

@@ -55,6 +55,20 @@ Three things were done:
    is a real Xcode target (added in `87bf25b`) and is in the artifact.  The
    GitHub Actions workflow (`.github/workflows/build-ipa.yml`) builds the IPA;
    run `43893771268` produced `artifacts/ci-43893771268/Dopamine.ipa`.
+6. **The trap was executed and the fields were named** (E20): the discriminator
+   of a PAC-protected field is clang's own `ptrauth_string_discriminator`
+   (SipHash-2-4, constant seed), so the protected fields are recovered from
+   the kernel bytes - `vm_map->pmap` at offset `0x40` (`0x250c`) and
+   `task->map` at offset `0x28` (`0x5ef8`), checked against three independent
+   ground truths.  `brk #0xc472` is **not** an 18.7.2 hardening: it is XNU's
+   standard `AUTDA_DIVERSIFIED` trap, at 37 328 sites in 18.7.1 already.
+   18.7.2 added exactly **two more authenticated reads of `vm_map->pmap`**
+   inside `vm_fault_internal`.  Running the kernel's own bytes in an
+   interpreter: a write that leaves a pointer without a valid PAC in such a
+   field makes the next read a `brk #0xc472` panic (or, for the parent
+   pointer, a poisoned-pointer data abort).  `tools/pac_field_census.py`
+   enumerates the full reachability list - 335 protected field types, 36 823
+   access sites, each with its discriminator and field offset.
 
 **A correction to the premise (E18.5).**  Upstream's `momentarius` PPL bypass
 already covers 18.7.8 (range `15.0-26.0.1`, devices A12/A13).  Upstream says
@@ -63,12 +77,13 @@ requires a **kernel** exploit (`DOEnvironmentManager.m:778-792`).  So the PPL
 stage is covered; the open problem is exactly the kernel stage, and it has to
 survive - or avoid - the 18.7.2 VM change.
 
-**Where the breakage has to be, after E19.**  Inside the kernelcache, every
+**Where the breakage has to be, after E19/E20.**  Inside the kernelcache, every
 decision on the exploit's paths is unchanged between 18.7.1 and 18.7.8 except
-the two new PAC traps in `vm_fault.c`.  If the A12 DarkSword break is in the
-kernel, it is there; if it is not in the kernel, it is in the AGX GPU firmware
-or the device tree, which are outside the kernelcache and change in nearly
-every release.
+the two new PAC traps in `vm_fault.c`.  E20 executed those traps and named
+what they guard: the `vm_map->pmap` pointer of the map the fault happens on.
+If the A12 DarkSword break is in the kernel, it is there; if it is not in the
+kernel, it is in the AGX GPU firmware or the device tree, which are outside
+the kernelcache and change in nearly every release.
 
 **This does not prove the exploit works on 22H352** - what is left is
 *outside* the kernelcache: the AGX GPU firmware's physical heap behaviour, the
@@ -77,7 +92,7 @@ is not in the kernel primitive at all. 18.7.8 also ships the **same** kernel as
 18.7.7 (`xnu-11417.140.69.706.9~1`), so staying on 18.7.8 buys no kernel-side
 advantage over the window the community reports as broken. Device-level
 viability stays UNCONFIRMED until built and run on a device you own. See
-`research/experiment-log.md` (E11-E19).
+`research/experiment-log.md` (E11-E20).
 
 ## What is here
 
@@ -119,6 +134,9 @@ viability stays UNCONFIRMED until built and run on a device you own. See
 | `tools/xref_funcs.py` | Reverse string->function lookup: which functions reference a given cstring |
 | `tools/callers.py` | Call graph of a stripped kernelcache, read out of the `bl` encodings |
 | `tools/mnemo_hist.py` | Per-function mnemonic histogram, robust against register renumbering |
+| `tools/ptrauth_discriminator.py` | Reproduces clang's `ptrauth_string_discriminator`; names XNU's signed-pointer types |
+| `tools/pac_field_census.py` | Kernel-wide census of PAC-protected fields (discriminator, offset, count) + per-build diff |
+| `tools/pac_trap_sim.py` | Executes the kernel's real PAC-check bytes; shows `brk #0xc472` vs continue |
 | `.github/workflows/build-ipa.yml` | CI: builds `Dopamine.ipa` (macOS runner) |
 | `tests/` | Unit tests for the tools |
 

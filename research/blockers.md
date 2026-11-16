@@ -339,24 +339,52 @@ instruction-by-instruction against 18.7.1 (E17).  E19 then closed the two paths
 the technique depends on: the `mach_vm_map` map path and the `proc_info` path
 are decision-for-decision identical in 18.7.1 and 18.7.8, and the single
 measured change in the VM subsystem is two PAC-integrity traps in `vm_fault.c`
-added in 18.7.2 (E19.2-E19.4).  What remains unverified is the physical-OOB
-acquisition half, the GPU-resident patchfinder, and any actual execution on
-hardware.
+added in 18.7.2 (E19.2-E19.4).  E20 executed those traps on the kernel's own
+bytes and named the fields they guard: `vm_map->pmap` (offset `0x40`,
+discriminator `0x250c`) and `task->map` (offset `0x28`, discriminator `0x5ef8`),
+both computed with clang's own `ptrauth_string_discriminator`.  A kernel write
+that lands on either field turns the next read of it into `brk #0xc472` (or a
+poisoned-pointer data abort) - a kernel panic.  What remains unverified is the
+physical-OOB acquisition half, the GPU-resident patchfinder, and any actual
+execution on hardware.
+
+## B6 - Can OurSword's write land on a PAC-protected field?
+
+Severity: **high** (this is the one remaining kernel-side question that can be
+answered offline).
+
+E20 gave the answer's *shape*: a kernel write that lands in a `__ptrauth`
+field is not a silent corruption, it is a kernel panic at the next read of
+that field.  `tools/pac_field_census.py` enumerates the full reachability list
+- 335 protected field types, 36 823 access sites, each with its discriminator,
+its field offset and its count, diffable per build.
+
+What is still missing is the other half: **the primitive's target
+computation** - which kernel address OurSword actually writes to, and whether
+that address can be `vm_map->pmap` (`0x40`) or `task->map` (`0x28`) of some
+live object.  That is answerable offline from the primitive's own code and the
+measured offsets, and it is the next step.
 
 ## Recommended next actions
 
-1. **Device run of the diagnostic build** - the only measurement that settles
+1. **Offline: compute OurSword's write target** (B6) - the last kernel-side
+   question that needs no device.  Take the primitive's target computation,
+   resolve it against the measured 22H352 offsets, and check the resulting
+   address against the PAC-protected list
+   (`tools/pac_field_census.py --kernel ... --top`): is it
+   `vm_map->pmap` (0x40) or `task->map` (0x28), or something unprotected?
+2. **Device run of the diagnostic build** - the only measurement that settles
    which half fails (kernel primitive vs PPL vs GPU heap vs entitlement path).
    `artifacts/ci-43893771268/Dopamine.ipa` is built, contains `OurSword`, and
    stops right after root, before any bootstrap write, so it cannot touch the
    writable volume.  Signing it with a personal Apple ID (Sideloadly) and
    installing it is the next action, and it is deferred until the user
    connects the phone.
-2. **Compare the AGX firmware / DeviceTree** between 18.7.1 and 18.7.6 in
+3. **Compare the AGX firmware / DeviceTree** between 18.7.1 and 18.7.6 in
    detail (the manifests differ; the payload can be fetched with
    `tools/ipsw_manifest.py --fetch` and unpacked with `tools/im4p_unpack.py`).
-3. **Run `OurSword` on an owned A12 device** and watch for panics (B0).  The
+4. **Run `OurSword` on an owned A12 device** and watch for panics (B0).  The
    exploit is in the project and in the artifact; it has never been executed.
-4. If a kernel primitive is viable, extend XPF offsets for 22H352.
-5. Only after BUILD/DEVICE verification, consider treating the support data as
+5. If a kernel primitive is viable, extend XPF offsets for 22H352.
+6. Only after BUILD/DEVICE verification, consider treating the support data as
    real.
