@@ -37,11 +37,24 @@ Three things were done:
    community reports the A12 DarkSword break starting at 18.7.2; this is the
    same release, in the subsystem `mach_vm_map(VM_FLAGS_FIXED |
    VM_FLAGS_OVERWRITE)` lives in.
-4. **Port action**: `ClearSword` and `DarkSword` `DPSupportedRanges` were widened
+4. **The change was named** (E19): the exploit's map path was attributed by its
+   own `__func__` strings and by the call graph - `vm_map_enter` (2912 B),
+   `vm_map_enter_mem_object` (1456 B) and everything between them.  In a
+   2688-instruction window around `vm_map_enter_mem_object`, 18.7.1 and 18.7.8
+   differ in **43 blocks, every one the same mnemonic with a different
+   immediate** (39 assert line numbers, 3 `ldr` + 1 `str` = data offsets
+   `+0x10`/`+0xa0`) and in **zero** control flow; `kern_proc.c` (the
+   `proc_info` half) has identical guard and compare multisets and 0 changed
+   functions.  The single measured behavioural change in the VM subsystem is
+   **two pointer-authentication integrity traps** (`brk #0xc472`) added to
+   `vm_fault.c` in exactly 18.7.2 and kept afterwards - on the **page-fault**
+   path, i.e. the path of the physical-mapping half of the technique.
+5. **Port action**: `ClearSword` and `DarkSword` `DPSupportedRanges` were widened
    from `15.0-18.7.1` to `15.0-18.7.8`, so the app now treats 18.7.8 as
-   supported and selects `ClearSword` (prio 895). A GitHub Actions workflow
-   (`.github/workflows/build-ipa.yml`) builds the IPA; run `43869468471`
-   produced `artifacts/Dopamine.ipa`.
+   supported and selects `ClearSword` (prio 895).  Our own exploit `OurSword`
+   is a real Xcode target (added in `87bf25b`) and is in the artifact.  The
+   GitHub Actions workflow (`.github/workflows/build-ipa.yml`) builds the IPA;
+   run `43893771268` produced `artifacts/ci-43893771268/Dopamine.ipa`.
 
 **A correction to the premise (E18.5).**  Upstream's `momentarius` PPL bypass
 already covers 18.7.8 (range `15.0-26.0.1`, devices A12/A13).  Upstream says
@@ -50,6 +63,13 @@ requires a **kernel** exploit (`DOEnvironmentManager.m:778-792`).  So the PPL
 stage is covered; the open problem is exactly the kernel stage, and it has to
 survive - or avoid - the 18.7.2 VM change.
 
+**Where the breakage has to be, after E19.**  Inside the kernelcache, every
+decision on the exploit's paths is unchanged between 18.7.1 and 18.7.8 except
+the two new PAC traps in `vm_fault.c`.  If the A12 DarkSword break is in the
+kernel, it is there; if it is not in the kernel, it is in the AGX GPU firmware
+or the device tree, which are outside the kernelcache and change in nearly
+every release.
+
 **This does not prove the exploit works on 22H352** - what is left is
 *outside* the kernelcache: the AGX GPU firmware's physical heap behaviour, the
 device tree, the exploit's own physical-layout assumptions, or a failure that
@@ -57,7 +77,7 @@ is not in the kernel primitive at all. 18.7.8 also ships the **same** kernel as
 18.7.7 (`xnu-11417.140.69.706.9~1`), so staying on 18.7.8 buys no kernel-side
 advantage over the window the community reports as broken. Device-level
 viability stays UNCONFIRMED until built and run on a device you own. See
-`research/experiment-log.md` (E11-E18).
+`research/experiment-log.md` (E11-E19).
 
 ## What is here
 
@@ -70,6 +90,7 @@ viability stays UNCONFIRMED until built and run on a device you own. See
 | `research/experiment-log.md` | Chronological log with evidence levels |
 | `research/kernel-diff-22H31-vs-22H352.txt` | Generated 18.7.1-vs-18.7.8 kernelcache diff |
 | `artifacts/Dopamine.ipa` | CI-built IPA (run `43869468471`), ad-hoc signed |
+| `artifacts/ci-43893771268/Dopamine.ipa` | CI-built IPA (run `43893771268`), contains `OurSword` |
 | `tools/inspect_firmware.py` | Read-only port of the exploit-gating logic |
 | `tools/analyze_ipsw.py` | Read-only IPSW / kernelcache inspector |
 | `tools/fetch_kernelcache.py` | HTTP-Range extractor for the kernelcache |
@@ -95,6 +116,9 @@ viability stays UNCONFIRMED until built and run on a device you own. See
 | `tools/handler_census.py` | Census of one handler (e.g. `icmp6_ctloutput`) across kernelcaches |
 | `tools/diff_classify.py` | Classifies a two-kernelcache diff into structural / positional / behavioural |
 | `tools/check_pbxproj.py` | Verifies the Xcode project registers the exploit targets |
+| `tools/xref_funcs.py` | Reverse string->function lookup: which functions reference a given cstring |
+| `tools/callers.py` | Call graph of a stripped kernelcache, read out of the `bl` encodings |
+| `tools/mnemo_hist.py` | Per-function mnemonic histogram, robust against register renumbering |
 | `.github/workflows/build-ipa.yml` | CI: builds `Dopamine.ipa` (macOS runner) |
 | `tests/` | Unit tests for the tools |
 
@@ -112,10 +136,12 @@ python -m unittest discover -s tests -v
 
 Every claim is labelled SOURCE-VERIFIED / EXTERNAL-VERIFIED / BUILD-VERIFIED /
 DEVICE-VERIFIED / UNCONFIRMED. Nothing here has been verified on a device and no
-exploit was executed. The only source change made to runnable code is the
+exploit was executed. The only source changes made to runnable code are the
 `ClearSword`/`DarkSword` support-range widening described above (the two exploit
-binaries themselves are unchanged). The iOS app cannot be built on this Windows
-host (macOS + Xcode + THEOS are required); use the GitHub Actions workflow.
+binaries themselves are unchanged) and the new `Exploits/OurSword` target, which
+is a reimplementation of the published primitive and has never been run. The
+iOS app cannot be built on this Windows host (macOS + Xcode + THEOS are
+required); use the GitHub Actions workflow.
 
 A range entry is a **selection gate, not a working-exploit claim**. The app
 will happily select `ClearSword` on 18.7.8 because the range says so; whether
@@ -130,15 +156,27 @@ the exploit survives on the device is a separate, still-open question.
 
 The produced IPA is only ad-hoc (`ldid`) signed and will not install as-is.
 
-The last successful run is `43869468471`; its artifact is checked in at
-`artifacts/Dopamine.ipa` (55,425,987 bytes) for convenience. It contains
-`DarkSword`/`ClearSword`/`momentarius` and the widened `18.7.8` ranges, but
-**not** `OurSword` - that exploit was not yet in the Xcode project when that
-run was built.
+The last successful run is `43893771268`; its artifact is at
+`artifacts/ci-43893771268/Dopamine.ipa` (55,442,158 bytes) and it contains
+`DarkSword`/`ClearSword`/`momentarius` with the widened `18.7.8` ranges **and**
+`OurSword.framework` (priority 700, A12, range `18.7.8`-`18.7.8`,
+`DPExploitType` = `Kernel`, `DPExploitRequirements` = `contiguousMapping`).
+The earlier run `43869468471` (artifact `artifacts/Dopamine.ipa`) predates the
+Xcode target and does **not** contain `OurSword`.
 
 `OurSword` **is** a real Xcode target now (added in `87bf25b`; the project
-file is checked by `tools/check_pbxproj.py`), so the next CI run produces an
-IPA that actually contains the exploit.
+file is checked by `tools/check_pbxproj.py`).
+
+The XNU source of the target line is available offline for comparison: the
+public tag `xnu-11417.140.69` is cloned at
+`C:\Users\keepa\Downloads\xnu_src`, and the files this analysis needed are
+copied into `research/xnu/` (`vm_map.c`, `vm_object.c`, `vm_fault.c` of the
+target tag, plus `new_vm_*.c` of `xnu-12377.121.6` for the newer shape).
+`research/xnu/` is **git-ignored** - Apple's source is not redistributed in
+this tree.
+Note that the *public* tag is the same for the whole 18.7.1-18.7.10 ladder -
+the per-release differences are Apple-internal source changes that the tag
+does not contain, so the binary is the only ground truth.
 
 The CI workflow pins the four upstream dependencies explicitly (the source drop
 arrived with empty submodule directories): ChOma `7dccded6`, XPF `9e12b8fa`,

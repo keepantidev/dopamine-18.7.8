@@ -750,6 +750,165 @@ boundaries, and the changed chunks are not named XNU functions yet (the
 `__func__` strings are absent for those).  The GPU-firmware half of the
 primitive remains unmeasured.
 
+## E19 - The `mach_vm_map` path of the primitive is instruction-identical; the only measured VM change is two PAC traps in `vm_fault.c`
+
+E18 localised the 18.7.2 change to the VM subsystem but could not name the
+changed chunks.  E19 names them and measures them.
+
+### E19.1 - Tooling added in this round
+
+| Tool | What it does |
+| --- | --- |
+| `tools/xref_funcs.py` | The inverse of `func_names.py`: "which functions reference this cstring?".  The reference is accepted only when the `add`/`ldr` really consumes the register the `adrp` wrote, so an unrelated `add` with a matching low 12 bits cannot fake a hit.  This is what pairs a chunk of one build with the same chunk of another build. |
+| `tools/callers.py` | The call graph read straight out of the code words: `bl` is a relative 26-bit branch, so `target = pc + (imm << 2)`.  A function with no `__func__` string can still be attributed through the function that calls it. |
+| `tools/mnemo_hist.py` | Per-function mnemonic histogram with the immediates kept for data operations and dropped for control flow - the histogram that survives a renumbering of the registers. |
+
+### E19.2 - The map path of the primitive, named and compared
+
+The chain the exploit drives (`mach_vm_map(VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE)`
+-> `vm_map_enter_mem_object` -> `vm_map_enter`) was identified in the 18.7.8 XS
+image by its own `__func__` strings and by the call graph:
+
+| Function | 18.7.8 XS (`kc_1878_xs.decompressed`) |
+| --- | --- |
+| `vm_map_enter` | `0xfffffff007f4afd0`-`0xfffffff007f4bb30` (2912 B) |
+| `vm_map_enter_mem_object` (the only caller of it) | `0xfffffff007fcc580`-`0xfffffff007fccb30` (1456 B) |
+| caller's caller | `0xfffffff007fcc38c`-`0xfffffff007fcc580` (500 B) |
+| its caller (lock wrapper, tail-calls into the 500 B one) | `0xfffffff007fcc2fc`-`0xfffffff007fcc38c` (144 B) |
+| the other four callers of `vm_map_enter` | 116 B, 220 B, 240 B, 116 B |
+
+18.7.1 vs 18.7.8, function by function:
+
+| What | Result |
+| --- | --- |
+| `vm_map_enter` (2912 B) | 14 changed lines in 6 hunks, **all** of them `mov wN, #imm` - the `__LINE__` of an assert.  No mnemonic, no branch, no call changed. |
+| `vm_map_enter_mem_object` (1456 B) | **identical** |
+| the 500 B caller | **identical** |
+| the 144 B lock wrapper | **identical** |
+| the 220 B / 240 B / 116 B callers | **identical** |
+| a +-6 KB window around `vm_map_enter_mem_object` (2688 instructions) | 43 differing blocks, and **every** one is the same mnemonic with a different immediate: 39 `add` (assert line numbers), 3 `ldr` + 1 `str` (data offsets `+0x10` / `+0xa0`).  Zero mnemonic changes, zero control-flow changes. |
+
+The 116 B caller is the wrapper that reads a 16-bit field of the map at `+0x34`,
+builds the mask `~(0xFFFFFFFF << field)`, and splits the user's flags into
+`flags & mask` / `flags & ~mask` before handing them to `vm_map_enter`; its
+body is byte-identical in both builds (only the *chunk boundary* moved, which
+is an artefact of the index over-splitting, not a code change).
+
+**Conclusion: the map half of the primitive contains no new check between the
+build that works and the build we target.**  The only differences in the whole
+window are assert line numbers and data-layout shifts - the same churn E17.4
+found everywhere else.
+
+### E19.3 - The `proc_info` half is unchanged too
+
+`kern_proc.c` on real function boundaries (`tools/func_census.py`):
+
+```
+[kern_proc.c] functions 275 vs 276
+[kern_proc.c] GUARDS  18.7.1=2547  18.7.8=2547  SAME
+[kern_proc.c] COMPARES  18.7.1=1562  18.7.8=1562  SAME
+[kern_proc.c] GUARD multiset identical: YES
+[kern_proc.c] COMPARE multiset identical: YES
+[kern_proc.c] aligned functions with a changed guard sequence: 0
+VERDICT: no check added or removed
+```
+
+So both halves of the primitive that live in XNU - the `proc_info` syscall and
+the `mach_vm_map` map path - are decision-for-decision the same in 18.7.1 and
+18.7.8.
+
+### E19.4 - The one measured behavioural change: two PAC-integrity traps in `vm_fault.c`, added in 18.7.2
+
+The big `vm_fault.c` function (the one E18 saw grow) and the PAC-integrity
+checks in it:
+
+| Build | function | size | instructions | PAC traps (`brk #0xc472`) |
+| --- | --- | --- | --- | --- |
+| 18.7.1 | `0xfffffff007f01cf8`-`0xfffffff007f048d8` | 11 232 B | 2808 | **3** |
+| 18.7.2 | `0xfffffff007f05dec`-`0xfffffff007f08ce4` | 12 024 B | 3006 | **5** |
+| 18.7.8 | `0xfffffff007f05e04`-`0xfffffff007f08d34` | 12 080 B | 3020 | **5** |
+
+Over the whole `vm_fault.c` window the same count is 12 -> 14 -> 14: **two
+PAC-integrity traps appear in exactly 18.7.2 and stay there.**  The guard-level
+diff of the translation unit (real function boundaries) agrees:
+
+```
+[vm_fault.c] GUARDS  18.7.1=1514  18.7.2=1519  DIFFERENT
+[vm_fault.c] COMPARES 18.7.1=852   18.7.2=855   DIFFERENT
+    -18.7.1 only: tbnz x9, b.hi x1, b.ls x1
+    +18.7.2 only: b.eq x7, cbz x5, tbz x1, cbnz x3
+[vm_fault.c] aligned functions with a changed guard sequence: 4
+```
+
+The added code is XNU's pointer-authentication integrity check - the pattern is
+unmistakable:
+
+```
+ldr  x16, [x19, #0x40]      ; the stored pointer
+cbz  x16, skip
+add  x8, x19, #0x40
+movk x17, #0x250c, lsl #48
+autda x16, x17              ; recompute the PAC
+mov  x17, x16
+xpacd x17
+cmp  x16, x17
+b.eq skip
+brk  #0xc472                ; trap: the PAC does not match
+```
+
+`brk #0xc472` is the trap XNU raises when a pointer that was stored in the
+kernel no longer carries the PAC the kernel would recompute for it.
+
+`vm_fault_internal` itself grew 544 B -> 568 B -> 580 B, but that growth is an
+added assert, not new logic.
+
+### E19.5 - What that means for the port
+
+The primitive deliberately corrupts a pointer stored in the kernel
+(`inpcb.inp_icmp6filt` is pointed at `inpListNextPointer +
+koffsetof(inpcb, icmp6filt)`) and then uses that pointer as the target of the
+32-byte `setsockopt`/`getsockopt(ICMP6_FILTER)` copy.  A PAC-integrity check
+is exactly the kind of hardening that turns "the kernel follows the corrupted
+pointer" into "the kernel traps".
+
+But the two new traps are in **`vm_fault.c`**, i.e. on the *page-fault* path,
+not on the socket path:
+
+- the socket half of the primitive copies 32 bytes through the filter
+  pointer on the **user** side; that path was execution-verified identical on
+  every one of the nine attributed kernelcaches (E15/E16);
+- the PAC checks that were added sit on the path that takes a page fault -
+  which is where the *physical* half of the technique lives
+  (`PurpleGfxMem` -> `IOSurfaceGetBaseAddress` ->
+  `mach_make_memory_entry_64` -> `mach_vm_map`, and the racing `pwritev`
+  against the contiguous mapping).
+
+So E19 gives the port a **named, measured, release-stamped suspect**: the
+kernel-side change that starts at 18.7.2 is two pointer-authentication
+integrity traps in `vm_fault.c`, and it is on the fault path of the physical
+mapping half of the primitive.
+
+This still does not prove it is the killer - and E19 says so plainly.  The
+alternative remains the AGX GPU firmware / device tree (outside the
+kernelcache, E17.6/E17.8).  What E19 does is eliminate the candidates *inside*
+the image: the map path, the `proc_info` path and the socket path are all
+clean, so if the breakage is in the kernelcache, it is in `vm_fault.c`.
+
+### E19.6 - What E19 does not prove
+
+- No exploit was executed; nothing here is device-verified.
+- The `mach_vm_map` **flags gate** (`mach_vm_map_external`, the
+  `flags & ~VM_FLAGS_USER_MAP` test) was *not* attributed to a named function:
+  the call chain above it is reached through tail calls and the index
+  over-splits it, so the window comparison starts below it.  A search for the
+  user-flags mask constant returned hits only in a region at the far end of
+  `__TEXT_EXEC` that is **data, not code** (it disassembles into
+  hash-like constants), so that hit is meaningless and was discarded.
+- Chunk boundaries are not XNU function boundaries; "identical" here means
+  "identical instructions, modulo assert line numbers and data offsets".
+- The physical-OOB acquisition half and the GPU-resident patchfinder remain
+  unmeasured.
+
 ## Not done (explicitly)
 
 - No exploit has been run, on device or otherwise.
@@ -758,10 +917,15 @@ primitive remains unmeasured.
   (enforced by `tools/verify_oursword.py`) and flagged as not device-verified in
   its README.
 - The iOS app cannot be built on this Windows host (macOS + Xcode + THEOS are
-  required).  It **was** built by the CI workflow `Build IPA` (run
-  `43869468471`, macos-latest, artifact `Dopamine-ipa`, 55 MB, fetched to
-  `artifacts/Dopamine.ipa`).  The artifact is ad-hoc signed and needs a
-  personal Apple ID (Sideloadly) before it installs.
+  required).  It **was** built by the CI workflow `Build IPA`: the first run
+  (`43869468471`, artifact `Dopamine-ipa`, 55 425 987 bytes) was fetched to
+  `artifacts/Dopamine.ipa`; the second run (`43893771268`, 55 442 158 bytes)
+  was fetched to `artifacts/ci-43893771268/Dopamine.ipa` and **does contain
+  `OurSword.framework`** (priority 700, `DPSupportedDevices` = `A12`,
+  `DPSupportedRanges` = `18.7.8`-`18.7.8`, `DPExploitType` = `Kernel`,
+  `DPExploitRequirements` = `contiguousMapping`), because the Xcode target was
+  added in `87bf25b`.  The artifact is ad-hoc signed and needs a personal
+  Apple ID (Sideloadly) before it installs.
 - No upstream support ranges were widened beyond `18.7.8`.
 - Disassembly-level verification WAS performed (E14, E17): the XNU TUs the
   technique touches are unchanged in *behaviour* between 18.7.1 and 18.7.8

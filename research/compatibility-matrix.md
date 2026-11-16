@@ -70,6 +70,31 @@ no A13 device ever ran 18.7.8 - `OurSword` therefore registers A12 alone
 file carried for it were removed on 2026-11-16 after checking the signed
 firmware list (api.ipsw.me, iPhone12,1 / iPhone12,3).
 
+### What the 18.7.2 change actually is (E19)
+
+E18 localised the change to the VM subsystem; E19 named it.
+
+| Path of the primitive | 18.7.1 -> 18.7.8 |
+| --- | --- |
+| `vm_map_enter` (2912 B) | differs only in the `__LINE__` immediates of its asserts (14 lines, 6 hunks) - no mnemonic, no branch changed |
+| `vm_map_enter_mem_object` (1456 B) | identical |
+| its caller (500 B), the lock wrapper above it (144 B), the other four callers of `vm_map_enter` | identical |
+| +-6 KB window around `vm_map_enter_mem_object` (2688 instructions) | 43 differing blocks, every one the same mnemonic with a different immediate (39 assert lines, 3 `ldr` + 1 `str` = data offsets `+0x10`/`+0xa0`), zero control-flow differences |
+| `kern_proc.c` (`proc_info` half) | guards 2547 = 2547, compares 1562 = 1562, guard and compare multisets identical, 0 changed functions |
+| `vm_fault.c` | **the one change**: two pointer-authentication integrity traps (`brk #0xc472`) added in 18.7.2 and kept afterwards - the big function 11 232 B / 3 traps -> 12 024 B / 5 -> 12 080 B / 5; over the whole TU 12 -> 14 -> 14 traps |
+
+So the map path and the `proc_info` path of the primitive are clean.  The only
+measured behavioural change inside the kernelcache on the exploit's paths is
+the `vm_fault.c` PAC hardening - and it sits on the **page-fault** path, i.e.
+on the path of the physical-mapping half of the technique
+(`PurpleGfxMem` -> `mach_make_memory_entry_64` -> `mach_vm_map` and the racing
+`pwritev`), not on the socket half, which was execution-verified identical on
+all nine attributed kernelcaches (E15/E16).
+
+If the A12 DarkSword break is inside the kernel, it is there.  If it is not in
+the kernel, it is in the AGX GPU firmware or the device tree (outside the
+kernelcache).  Off-device evidence cannot decide between the two.
+
 ## Target: iPhone XS (A12, arm64e), iOS 18.7.8 (22H352)
 
 | Type | Available? | Selected |

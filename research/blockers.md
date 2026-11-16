@@ -148,15 +148,54 @@ change, and the AGX GPU firmware / device tree that change with every release
 and are outside the kernelcache.  The census proves which checks exist, not
 what they do to the race, so it cannot decide between them.
 
+**E19 names the changed chunk and narrows the candidate list to one place.**
+The exploit's map path was identified by its own `__func__` strings and by the
+call graph (`tools/xref_funcs.py`, `tools/callers.py`):
+
+- `vm_map_enter` (`0xfffffff007f4afd0`, 2912 B) - differs from 18.7.1 only
+  in the `__LINE__` immediates of its asserts (14 lines, 6 hunks, no mnemonic
+  and no branch changed);
+- `vm_map_enter_mem_object` (1456 B), its caller (500 B), the lock wrapper
+  above it (144 B) and the other four callers of `vm_map_enter` (116/220/240/116 B)
+  - **identical**;
+- a +-6 KB window around `vm_map_enter_mem_object` (2688 instructions) - 43
+  differing blocks, every one the same mnemonic with a different immediate
+  (39 assert line numbers, 3 `ldr` + 1 `str` = data offsets `+0x10`/`+0xa0`),
+  **zero** control-flow differences;
+- `kern_proc.c` (the `proc_info` half): guards 2547 = 2547, compares
+  1562 = 1562, guard and compare multisets identical, 0 changed functions.
+
+So the map path and the `proc_info` path of the primitive are clean: no new
+check on either.  The **one** measured behavioural change in the VM subsystem
+is in `vm_fault.c`: **two pointer-authentication integrity traps** (XNU's
+`brk #0xc472` check on a stored pointer) added in exactly 18.7.2 and kept
+afterwards (the big function: 11 232 B / 3 traps -> 12 024 B / 5 traps ->
+12 080 B / 5 traps; over the whole TU 12 -> 14 -> 14 traps).
+
+Those traps sit on the **page-fault** path - the path of the *physical* half
+of the technique (`PurpleGfxMem` -> `mach_make_memory_entry_64` ->
+`mach_vm_map`, and the racing `pwritev`), not on the socket half, which was
+execution-verified identical on all nine kernelcaches (E15/E16).
+
+That leaves exactly two candidates: the `vm_fault.c` PAC hardening, and the
+AGX GPU firmware / device tree outside the kernelcache.  If the breakage is in
+the kernelcache, it is in `vm_fault.c`; nothing else in the image changed a
+decision on the exploit's paths.
+
+Caveat: the `mach_vm_map` **flags gate** (`mach_vm_map_external`) was not
+attributed to a named function - the chain above it is reached through tail
+calls and the index over-splits it - so the window comparison starts below
+that gate (E19.6).
+
 Note also that **18.7.7 and 18.7.8 ship the same kernel** (both
 `xnu-11417.140.69.706.9~1`): whatever the community reports about A12 on 18.7.7
 applies to 18.7.8 verbatim, and staying on 18.7.8 buys no kernel-side
 advantage over 18.7.7.
 
-What is left, in order: (1) whether the 18.7.2 VM-path change breaks the
-`mach_vm_map` OVERWRITE race (the changed chunks are not named XNU functions
-yet - the `__func__` strings are absent for them); (2) the behaviour of the
-GPU heap in the AGX firmware - the physically contiguous `PurpleGfxMem`
+What is left, in order: (1) whether the two `vm_fault.c` PAC traps (added in
+18.7.2) break the physical-mapping half of the technique - the changed chunk
+is now named and its new check is read (E19.4, E19.5); (2) the behaviour of
+the GPU heap in the AGX firmware - the physically contiguous `PurpleGfxMem`
 allocation the OOB stage needs is backed by firmware that is not in the
 kernelcache; (3) the device tree; (4) the exploit's own physical-layout
 assumptions; (5) the failure may not be in the kernel primitive at all - it
@@ -181,13 +220,13 @@ r/w the kernel exploit provides), and the open problem is exactly the
 
 1. **Device run of the diagnostic build** - the only measurement that settles
    which half fails (kernel primitive vs PPL vs GPU heap).  The build in
-   `artifacts/Dopamine.ipa` stops right after the kernel stage and before any
-   bootstrap write.
-2. **Name the changed VM chunks** - map the changed `vm_map.c`/`vm_object.c`/
-   `vm_fault.c` chunks to XNU functions (the kernel's export trie and the
-   `__func__` assert strings), then read what the new checks test.  This is the
-   cheapest way to decide whether the 18.7.2 change touches the
-   `mach_vm_map` OVERWRITE path.
+   `artifacts/ci-43893771268/Dopamine.ipa` stops right after the kernel stage
+   and before any bootstrap write.
+2. ~~**Name the changed VM chunks**~~ - **done in E19**: the changed chunk is
+   in `vm_fault.c` and the added check is XNU's pointer-authentication
+   integrity trap (`brk #0xc472`), two of them, added in exactly 18.7.2.
+   What remains open is not *what* the check is but *whether* it is reached
+   by the race - which is a device measurement, not an off-device one.
 3. **Compare the AGX firmware / DeviceTree** between 18.7.1 and 18.7.6 in
    detail (the manifests differ; the payload can be fetched with
    `tools/ipsw_manifest.py --fetch`).
@@ -247,18 +286,23 @@ false. The build is therefore done by the CI workflow `Build IPA`
 (`.github/workflows/build-ipa.yml`, `workflow_dispatch`, `macos-latest`), which
 produces the `Dopamine-ipa` artifact from the pushed branch.
 
-That workflow has now been run: run `43869468471` on `main` succeeded and the
-artifact was fetched to `artifacts/Dopamine.ipa` (55,425,987 bytes).  The IPA
-carries `Payload/Dopamine.app` with the bootstrap tarballs, `basebin.tar`,
-`libjailbreak` / `libxpf` / `libchoma`, and the Sileo / Zebra debs.  It is
-**ad-hoc signed** - it needs a personal Apple ID through Sideloadly before it
-will install, and that step is deferred until the user connects the phone.
+That workflow has now been run twice: run `43869468471` on `main` succeeded and
+the artifact was fetched to `artifacts/Dopamine.ipa` (55,425,987 bytes), and
+run `43893771268` (after `OurSword` was added to the Xcode project in
+`87bf25b`) succeeded and was fetched to `artifacts/ci-43893771268/Dopamine.ipa`
+(55,442,158 bytes).  The IPA carries `Payload/Dopamine.app` with the bootstrap
+tarballs, `basebin.tar`, `libjailbreak` / `libxpf` / `libchoma`, and the
+Sileo / Zebra debs.  It is **ad-hoc signed** - it needs a personal Apple ID
+through Sideloadly before it will install, and that step is deferred until the
+user connects the phone.
 
-The binary in that IPA does **not** contain `OurSword` (0 hits): the project
-file change that registers it has not been through a build yet, so the
-artifact still ships only the upstream exploit set plus the widened
-`DPSupportedRanges`.  The `18.7.8` range entry *is* in it - that part is only
-a selection gate, not a working-exploit claim.
+The second artifact **does contain `OurSword.framework`** (verified by reading
+the `Info.plist` out of the IPA): `DPExploitType` = `Kernel`,
+`DPFlavorPriority` = 700, `DPSupportedDevices` = `A12`,
+`DPSupportedRanges` = `18.7.8`-`18.7.8`,
+`DPExploitRequirements` = `contiguousMapping`.  The first artifact does not
+contain it at all (0 entries).  The `18.7.8` range entry is in both - that part
+is only a selection gate, not a working-exploit claim.
 
 ## B4 - Submodule revisions pinned in CI, not in the git index
 
@@ -291,8 +335,11 @@ obtained and provenance-checked (E16.1), so the XNU half of B1/B2 is
 binary-verified; the `setsockopt`/`getsockopt` half is execution-verified in
 an emulator on all nine builds (E16.2); the kext half is binary-verified (E16.3);
 and the whole kernelcache - all 427 TUs, PPL text and kexts - was swept
-instruction-by-instruction against 18.7.1 and shows no behavioural change in
-the exploit's paths (E17).  What remains unverified is the physical-OOB
+instruction-by-instruction against 18.7.1 (E17).  E19 then closed the two paths
+the technique depends on: the `mach_vm_map` map path and the `proc_info` path
+are decision-for-decision identical in 18.7.1 and 18.7.8, and the single
+measured change in the VM subsystem is two PAC-integrity traps in `vm_fault.c`
+added in 18.7.2 (E19.2-E19.4).  What remains unverified is the physical-OOB
 acquisition half, the GPU-resident patchfinder, and any actual execution on
 hardware.
 
@@ -300,16 +347,16 @@ hardware.
 
 1. **Device run of the diagnostic build** - the only measurement that settles
    which half fails (kernel primitive vs PPL vs GPU heap vs entitlement path).
-   `artifacts/Dopamine.ipa` is built and stops right after root, before any
-   bootstrap write, so it cannot touch the writable volume.  Signing it with a
-   personal Apple ID (Sideloadly) and installing it is the next action, and it
-   is deferred until the user connects the phone.
+   `artifacts/ci-43893771268/Dopamine.ipa` is built, contains `OurSword`, and
+   stops right after root, before any bootstrap write, so it cannot touch the
+   writable volume.  Signing it with a personal Apple ID (Sideloadly) and
+   installing it is the next action, and it is deferred until the user
+   connects the phone.
 2. **Compare the AGX firmware / DeviceTree** between 18.7.1 and 18.7.6 in
    detail (the manifests differ; the payload can be fetched with
    `tools/ipsw_manifest.py --fetch` and unpacked with `tools/im4p_unpack.py`).
-3. **Add `Exploits/OurSword` to `Application/Dopamine.xcodeproj`**, rebuild via
-   `Build IPA`, then run on an owned A12/A13 device and watch for panics (B0).
-   The current artifact does not contain `OurSword` at all.
+3. **Run `OurSword` on an owned A12 device** and watch for panics (B0).  The
+   exploit is in the project and in the artifact; it has never been executed.
 4. If a kernel primitive is viable, extend XPF offsets for 22H352.
 5. Only after BUILD/DEVICE verification, consider treating the support data as
    real.
