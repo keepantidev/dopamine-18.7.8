@@ -36,6 +36,33 @@ broken", and its XNU state was never verified here. 18.7.7 and 18.7.8 ship the
 not "newer than the breakage" - it is the same code the community already
 reports as broken on A12.
 
+### Where the kernel-side change actually is (E18)
+
+The XNU build numbers were read out of the kernelcaches themselves, and the
+census was run on real function boundaries (`tools/kernel_functions.py` +
+`tools/func_census.py`).  Guard counts per translation unit:
+
+| XNU build | iOS | `vm_map.c` | `vm_object.c` | `vm_fault.c` region | `in_pcb.c` | `uipc_socket.c` | `icmp6.c` | `copyio.c` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 11417.140.69.700.6~5 | 18.7.1 (22H31) | 3533 | 1935 | 653 | 1605 | 2557 | 1629 | 489 |
+| 11417.140.69.702.20~1 | **18.7.2 (22H124)** | **3536** | **1945** | **670** | 1605 | 2557 | 1629 | 489 |
+| 11417.140.69.704.2~1 | 18.7.3 (22H217) | 3536 | 1945 | 671 | - | - | - | - |
+| 11417.140.69.706.9~1 | 18.7.8 (22H352) | 3536 | 1945 | 671 | 1605 | 2557 | 1629 | 489 |
+| 11417.140.69.706.66~1 | 18.7.10 (22H374) | 3541 | 1949 | 671 | - | - | - | - |
+
+Two readings:
+
+- **The socket half is guard-identical** between 18.7.1 and 18.7.8 - same
+  guard counts, same guard *and* compare mnemonic multisets, 0 changed chunks
+  in `in_pcb.c`, `uipc_socket.c`, `icmp6.c`, `vm_kern.c`, `kalloc.c`,
+  `copyio.c`.  `proc_info` -> `inpcb` -> `inp_icmp6filt` ->
+  `setsockopt`/`getsockopt(ICMP6_FILTER)` -> 32-byte kernel r/w is unchanged.
+- **The VM half changes in exactly one release: 18.7.2**, and stays in that
+  shape through 18.7.8.  `mach_vm_map(VM_FLAGS_FIXED|VM_FLAGS_OVERWRITE)`
+  is a `vm_map.c` operation, so this is the release where the primitive's
+  VM path gains checks - the same release where the community reports the A12
+  break.
+
 The 18.7.x line exists on **A12 only** (iPhone XS/XR: 18.7 ... 18.7.12).
 A13 (iPhone 11 / 11 Pro) goes 18.0 ... 18.6.2 and then straight to 26.0, so
 no A13 device ever ran 18.7.8 - `OurSword` therefore registers A12 alone
@@ -58,22 +85,32 @@ technique is **BINARY-VERIFIED** on 22H352: every offset the technique touches
 re-verified individually on 22H352, and the whole image was swept
 instruction-by-instruction against 18.7.1 (E17): all 427 translation units,
 the PPL text and the kexts differ only by *struct-field* shifts, never by a
-changed decision, branch or check. The `setsockopt`/`getsockopt` half is
-additionally **EXECUTION-VERIFIED** (`tools/exploit_dryrun.py`, E15): the
-kernel's own handler bytes were emulated on the 18.7.8 XS kernelcache and the
-32-byte GET/SET copy, EINVAL, EMSGSIZE, the RFC 3542 zero-length clear and the
-32-byte clamp all behave as the exploit expects. What is still unproven is the
-physical-OOB half, the GPU-resident patchfinder of `momentarius` and any
-actual execution on hardware.
+changed decision, branch or check **in the exploit's own path**. The
+`setsockopt`/`getsockopt` half is additionally **EXECUTION-VERIFIED**
+(`tools/exploit_dryrun.py`, E15): the kernel's own handler bytes were emulated
+on the 18.7.8 XS kernelcache and the 32-byte GET/SET copy, EINVAL, EMSGSIZE,
+the RFC 3542 zero-length clear and the 32-byte clamp all behave as the exploit
+expects. What is still unproven is the physical-OOB half, the GPU-resident
+patchfinder of `momentarius` and any actual execution on hardware.
+
+**The app's own gate (E18.5).**  Upstream `momentarius/Info.plist` is priority
+999, devices A12/A13, range **15.0-26.0.1** - it already covers 18.7.8
+numerically, and our copy matches upstream byte for byte.  Upstream still
+says `Unsupported` on 18.7.8 because `DOEnvironmentManager.isSupported`
+(`DOEnvironmentManager.m:778-792`) requires at least one **kernel** exploit for
+the device/version - the PPL bypass alone is not enough.  So the PPL stage of
+the jailbreak is already covered upstream; the open problem is exactly the
+kernel stage.
 
 **18.7.8 ships the same kernel as 18.7.7** (both
 `xnu-11417.140.69.706.9~1`, E17.1). Staying on 18.7.8 therefore buys no
 kernel-side advantage over 18.7.7, and the community's "A12 DarkSword broken
-in 18.7.2-18.7.7" report applies to 18.7.8 verbatim. The kernelcache itself
-carries **no behavioural mitigation** (E17.8), so the breakage must come from
-outside the image: the AGX GPU firmware's physical heap behaviour, the device
-tree, the exploit's own physical-layout assumptions, or a failure that is not
-in the kernel primitive at all (PPL stage / entitlement path).
+in 18.7.2-18.7.7" report applies to 18.7.8 verbatim. E17.8's "the kernelcache
+carries no behavioural mitigation" holds for the **socket** path, and E18
+narrows the search for the rest: the **VM** path (`vm_map.c`, `vm_object.c`,
+`vm_fault.c`) does gain checks, in exactly 18.7.2. The AGX GPU firmware's
+physical heap behaviour, the device tree and the exploit's own physical-layout
+assumptions remain outside the image and unmeasured.
 
 ### Emulated ICMP6_FILTER handler, all nine attributed kernelcaches (E15 + E16)
 

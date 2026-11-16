@@ -24,13 +24,31 @@ Three things were done:
    handler was emulated on nine attributed kernelcaches, and the **entire**
    kernelcache - all 427 translation units, the PPL text and the kexts - was
    swept against 18.7.1. Result: the image differs only by *struct-field
-   offsets*, never by a changed decision in the exploit's paths. There is no
-   behavioural mitigation inside the kernelcache.
-3. **Port action**: `ClearSword` and `DarkSword` `DPSupportedRanges` were widened
+   offsets*, never by a changed decision in the exploit's paths.
+3. **The change was localised** (E18): the sweep was redone on *real* function
+   boundaries (recovered from `bl` targets, `pacibsp` prologues and post-
+   `ret`/post-tail-call entries), and the metric became the per-TU multiset of
+   guard and compare mnemonics, which survives a change of the boundaries.
+   Result: the exploit's **socket** path (`in_pcb.c`, `uipc_socket.c`,
+   `icmp6.c`, `vm_kern.c`, `kalloc.c`, `copyio.c`) is guard-for-guard
+   identical between 18.7.1 and 18.7.8, while the **VM** path (`vm_map.c`,
+   `vm_object.c`, `vm_fault.c`) gains checks in exactly **one** release -
+   **18.7.2** (XNU `702.20~1`) - and keeps that shape through 18.7.8. The
+   community reports the A12 DarkSword break starting at 18.7.2; this is the
+   same release, in the subsystem `mach_vm_map(VM_FLAGS_FIXED |
+   VM_FLAGS_OVERWRITE)` lives in.
+4. **Port action**: `ClearSword` and `DarkSword` `DPSupportedRanges` were widened
    from `15.0-18.7.1` to `15.0-18.7.8`, so the app now treats 18.7.8 as
    supported and selects `ClearSword` (prio 895). A GitHub Actions workflow
    (`.github/workflows/build-ipa.yml`) builds the IPA; run `43869468471`
    produced `artifacts/Dopamine.ipa`.
+
+**A correction to the premise (E18.5).**  Upstream's `momentarius` PPL bypass
+already covers 18.7.8 (range `15.0-26.0.1`, devices A12/A13).  Upstream says
+`Unsupported` on 18.7.8 only because `DOEnvironmentManager.isSupported`
+requires a **kernel** exploit (`DOEnvironmentManager.m:778-792`).  So the PPL
+stage is covered; the open problem is exactly the kernel stage, and it has to
+survive - or avoid - the 18.7.2 VM change.
 
 **This does not prove the exploit works on 22H352** - what is left is
 *outside* the kernelcache: the AGX GPU firmware's physical heap behaviour, the
@@ -39,7 +57,7 @@ is not in the kernel primitive at all. 18.7.8 also ships the **same** kernel as
 18.7.7 (`xnu-11417.140.69.706.9~1`), so staying on 18.7.8 buys no kernel-side
 advantage over the window the community reports as broken. Device-level
 viability stays UNCONFIRMED until built and run on a device you own. See
-`research/experiment-log.md` (E11-E17).
+`research/experiment-log.md` (E11-E18).
 
 ## What is here
 
@@ -69,6 +87,14 @@ viability stays UNCONFIRMED until built and run on a device you own. See
 | `tools/im4p_unpack.py` | IM4P -> Mach-O unpacker (lzfse) |
 | `tools/check_environment.py` | Read-only host capability probe |
 | `tools/verify_oursword.py` | Static conformance check for `Exploits/OurSword` |
+| `tools/kernel_functions.py` | Function index of a stripped kernelcache (`bl` targets + `pacibsp` + post-`ret`/post-tail-call) |
+| `tools/func_census.py` | Per-TU guard/compare census on real function boundaries, compared across builds |
+| `tools/func_names.py` | Names a stripped function from the `__func__`/`__FILE__` strings it references |
+| `tools/chunk_diff.py` | Instruction-level diff of two code chunks in two builds |
+| `tools/decision_census.py` | Census of the kernel's decision points (branches / compares) per translation unit |
+| `tools/handler_census.py` | Census of one handler (e.g. `icmp6_ctloutput`) across kernelcaches |
+| `tools/diff_classify.py` | Classifies a two-kernelcache diff into structural / positional / behavioural |
+| `tools/check_pbxproj.py` | Verifies the Xcode project registers the exploit targets |
 | `.github/workflows/build-ipa.yml` | CI: builds `Dopamine.ipa` (macOS runner) |
 | `tests/` | Unit tests for the tools |
 
@@ -107,8 +133,12 @@ The produced IPA is only ad-hoc (`ldid`) signed and will not install as-is.
 The last successful run is `43869468471`; its artifact is checked in at
 `artifacts/Dopamine.ipa` (55,425,987 bytes) for convenience. It contains
 `DarkSword`/`ClearSword`/`momentarius` and the widened `18.7.8` ranges, but
-**not** `OurSword` - that exploit is not yet in the Xcode project, so it was
-not compiled into this artifact.
+**not** `OurSword` - that exploit was not yet in the Xcode project when that
+run was built.
+
+`OurSword` **is** a real Xcode target now (added in `87bf25b`; the project
+file is checked by `tools/check_pbxproj.py`), so the next CI run produces an
+IPA that actually contains the exploit.
 
 The CI workflow pins the four upstream dependencies explicitly (the source drop
 arrived with empty submodule directories): ChOma `7dccded6`, XPF `9e12b8fa`,

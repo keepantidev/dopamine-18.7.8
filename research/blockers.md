@@ -119,7 +119,63 @@ backed by firmware that is not in the kernelcache; (2) the device tree;
 in the kernel primitive at all - it may be the PPL stage (`momentarius`) or the
 app-side entitlement path.
 
+**E18 corrects E17 on one point, and it is the important one.**  E17 compared
+translation units by address window, which is not comparable across builds.
+E18 counts the decisions on real function boundaries and compares the guard and
+compare *multisets* per translation unit - a metric that survives a change of
+the function boundaries.  With that metric the picture is:
+
+- the exploit's **socket half** is guard-for-guard identical between 18.7.1 and
+  18.7.8: `in_pcb.c` 1605/1605 guards and 864/864 compares, `uipc_socket.c`
+  2557/2557 and 1313/1313, `icmp6.c` 1629/1629 and 899/899, `vm_kern.c` 307/307,
+  `kalloc.c` 312/312, `copyio.c` 489/489 - guard multiset identical, compare
+  multiset identical, zero changed chunks in every one of them;
+- the exploit's **VM half** did change, and the change lands in exactly one
+  release: **18.7.2** (`xnu-11417.140.69.702.20~1`).  `vm_map.c` 3533 -> 3536
+  guards, `vm_object.c` 1935 -> 1945, the `vm_fault.c` region 653 -> 670.  From
+  18.7.3 on the VM path is stable, and 18.7.8 carries the 18.7.2 shape.
+
+That is the same release where the community reports the A12 DarkSword break
+starting, and the VM path is exactly where the primitive lives:
+`mach_vm_map(VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE)` is a `vm_map.c` operation
+and `vm_object.c`/`vm_fault.c` sit between it and the kext-backed store.  So
+E17's "no behavioural mitigation inside the kernelcache" does not hold for the
+VM subsystem: there **is** a changed decision inside the image, in the
+subsystem the technique depends on, starting at 18.7.2 (E18.3, E18.4).
+
+Two candidates remain, and they are not mutually exclusive: this VM-path
+change, and the AGX GPU firmware / device tree that change with every release
+and are outside the kernelcache.  The census proves which checks exist, not
+what they do to the race, so it cannot decide between them.
+
+Note also that **18.7.7 and 18.7.8 ship the same kernel** (both
+`xnu-11417.140.69.706.9~1`): whatever the community reports about A12 on 18.7.7
+applies to 18.7.8 verbatim, and staying on 18.7.8 buys no kernel-side
+advantage over 18.7.7.
+
+What is left, in order: (1) whether the 18.7.2 VM-path change breaks the
+`mach_vm_map` OVERWRITE race (the changed chunks are not named XNU functions
+yet - the `__func__` strings are absent for them); (2) the behaviour of the
+GPU heap in the AGX firmware - the physically contiguous `PurpleGfxMem`
+allocation the OOB stage needs is backed by firmware that is not in the
+kernelcache; (3) the device tree; (4) the exploit's own physical-layout
+assumptions; (5) the failure may not be in the kernel primitive at all - it
+may be the PPL stage (`momentarius`) or the app-side entitlement path.
+
 Reproduce: `python tools/inspect_firmware.py --version 18.7.8 --build 22H352`.
+
+### The app-side gate (corrected in E18.5)
+
+Upstream's `momentarius/Info.plist` (tag `3.0.10` of `opa334/Dopamine`) is
+priority 999, devices `A12`/`A13`, range **15.0 - 26.0.1** - it covers 18.7.8
+numerically.  Upstream still reports `Unsupported` on 18.7.8 because
+`-[DOEnvironmentManager isSupported]` requires at least one **kernel** exploit
+for the device/version (`DOEnvironmentManager.m:778-792`): a PPL bypass alone
+is not enough.  Consequence for this port: the PPL stage of the jailbreak on
+18.7.8 is already covered by upstream's `momentarius` (it consumes the kernel
+r/w the kernel exploit provides), and the open problem is exactly the
+**kernel stage** - which needs a technique that either survives the
+18.7.2 VM-path change or does not use that path at all.
 
 ### Possible directions (NOT yet validated)
 
@@ -127,13 +183,18 @@ Reproduce: `python tools/inspect_firmware.py --version 18.7.8 --build 22H352`.
    which half fails (kernel primitive vs PPL vs GPU heap).  The build in
    `artifacts/Dopamine.ipa` stops right after the kernel stage and before any
    bootstrap write.
-2. **Compare the AGX firmware / DeviceTree** between 18.7.1 and 18.7.6 in
+2. **Name the changed VM chunks** - map the changed `vm_map.c`/`vm_object.c`/
+   `vm_fault.c` chunks to XNU functions (the kernel's export trie and the
+   `__func__` assert strings), then read what the new checks test.  This is the
+   cheapest way to decide whether the 18.7.2 change touches the
+   `mach_vm_map` OVERWRITE path.
+3. **Compare the AGX firmware / DeviceTree** between 18.7.1 and 18.7.6 in
    detail (the manifests differ; the payload can be fetched with
    `tools/ipsw_manifest.py --fetch`).
-3. **Extend XPF / libjailbreak for the 22H352 kernel** so `gatherSystemInformation`
+4. **Extend XPF / libjailbreak for the 22H352 kernel** so `gatherSystemInformation`
    and `buildPhysRWPrimitive` succeed. This means new hardcoded/dynamic offsets
    and new kernelcache patchfinding, and is a large, offset-heavy task.
-4. **Do not** widen the *upstream* `DPSupportedRanges` beyond what is verified.
+5. **Do not** widen the *upstream* `DPSupportedRanges` beyond what is verified.
    The 18.7.8 entry is backed by the binary evidence above; anything wider would
    be an unverified claim.
 

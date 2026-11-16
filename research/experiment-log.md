@@ -627,6 +627,129 @@ patchfinder of `momentarius`, and every statement about the *community*
 breakage stay unproven.  The only way to settle the A12-specific breakage is
 the diagnostic run on a device (B0/B5).
 
+## E18 - Guard census on real function boundaries, and the exact XNU build where the VM path changed
+
+E17 compared translation units by *region* (an address window).  That metric
+is unsound across builds: the same address holds different code in different
+builds, and the windows can invert.  E18 replaces it with a metric that
+survives that.
+
+### E18.1 - Tooling
+
+| Tool | What it does |
+| --- | --- |
+| `tools/kernel_functions.py` | Function index of a stripped kernelcache.  Three signals give the boundaries: `bl` targets (the kernel's own call graph), `pacibsp` prologues, and the instruction after a `ret` **or after a tail call** (a `b` to a distant target whose successor is not a branch target).  148 681 entries for 18.7.1, 148 696 for 18.7.8. |
+| `tools/func_census.py` | Per-TU census on those boundaries: guard and compare counts per build, alignment of the two builds' functions by instruction *shape* (immediates masked), and two counters that are invariant under a change of the function boundaries - the **multiset of guard mnemonics** and the **multiset of compare mnemonics** of the whole TU. |
+| `tools/func_names.py` | Names a stripped function by the strings it references.  XNU keeps the `__func__`/`__FILE__` strings of every asserting function, so a function can be identified from its own assert strings. |
+| `tools/chunk_diff.py` | Instruction-level diff of two chunks in two builds, with `adrp`/`adr` immediates dropped and registers canonicalised. |
+
+Caveat, stated because it matters: the index **over-splits**.  A function with
+an early `return` becomes two chunks, so "changed functions" in the census
+means *changed code chunks*, not necessarily whole XNU functions.  The per-TU
+multiset counters are immune to this (a split leaves the multiset untouched);
+the chunk-level diffs are not.
+
+### E18.2 - The exploit's own path is guard-identical, 18.7.1 vs 18.7.8
+
+Counted on the real boundaries, per translation unit (guards = conditional
+branches, compares = `cmp`/`cmn`/`tst`/`ccmp`/`ccmn`):
+
+| Translation unit | guards 18.7.1 | guards 18.7.8 | compares | guard multiset | compare multiset | changed chunks |
+| --- | --- | --- | --- | --- | --- | --- |
+| `in_pcb.c` | 1605 | 1605 | 864 / 864 | identical | identical | 0 |
+| `uipc_socket.c` | 2557 | 2557 | 1313 / 1313 | identical | identical | 0 |
+| `icmp6.c` | 1629 | 1629 | 899 / 899 | identical | identical | 0 |
+| `vm_kern.c` | 307 | 307 | 207 / 207 | identical | identical | 0 |
+| `kalloc.c` | 312 | 312 | 194 / 194 | identical | identical | 0 |
+| `copyio.c` | 489 | 489 | 310 / 310 | identical | identical | 0 |
+
+`uipc_socket.c` reports 3 chunks only in 18.7.1 and 3 only in 18.7.8, with
+identical totals (15+87+1 against 2+13+88 = 103 both) - a pure re-split of
+the same code, no check added or removed.
+
+So the socket half of the technique - `proc_info` -> `inpcb` -> `inp_icmp6filt`
+-> `setsockopt`/`getsockopt(ICMP6_FILTER)` -> 32-byte kernel r/w - is
+**guard-for-guard identical** between 18.7.1 and 18.7.8, and the
+`ICMP6_FILTER` handler itself is not among the changed chunks (E15/E16
+already showed 124 instructions / 27 guards / 20 compares / 1 call / 6 tail
+calls on every one of the nine attributed kernelcaches).
+
+### E18.3 - The VM half changed, and it changed in 18.7.2
+
+Same metric, along the XNU ladder.  Every row is a local kernelcache whose
+XNU build was read out of the image itself:
+
+| XNU build | iOS | `vm_map.c` | `vm_object.c` | `vm_fault.c` region | `ip_input.c` | `ip6_input.c` | `ip6_output.c` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 11417.140.69.700.6~5 | 18.7.1 (22H31) | 3533 | 1935 | 653 | 1906 | 8794 | 9004 |
+| 11417.140.69.702.20~1 | **18.7.2 (22H124)** | **3536** | **1945** | **670** | 1906 | 8794 | 9004 |
+| 11417.140.69.704.2~1 | 18.7.3 (22H217) | 3536 | 1945 | 671 | 1906 | 8794 | 9004 |
+| 11417.140.69.706.9~1 | 18.7.8 (22H352) | 3536 | 1945 | 671 | 1911 | 8792 | 9002 |
+| 11417.140.69.706.66~1 | 18.7.10 (22H374) | 3541 | 1949 | 671 | - | - | - |
+
+(guard counts per TU; the IP columns changed later and are listed for
+completeness - the technique does not use the IP input/output path.)
+
+**The VM subsystem gains checks in exactly one release: 18.7.2.**  From
+18.7.3 onwards the VM path is stable, and 18.7.8 carries the 18.7.2 shape
+(plus one more check in 18.7.10).
+
+The mnemonics show what kind of change it is.  In the `vm_object.c` region:
+`tbnz` x2, `b.eq` x1, `tbz` x1 disappear, and `cbz` x4, `b.ne` x6, `cbnz` x4
+appear - six *flag* tests rewritten into *value* tests, plus new checks.  In
+the `vm_fault.c` region one chunk grows from 11 232 B to 12 024 B and gains
+18 guards.  In `vm_map.c` one chunk flips a branch polarity (a loop-back
+`cbnz w28` becomes a forward `cbz w28`) and gains two new bit tests
+(`tbnz w10, #0x1f`, `tbnz w8, #0`) plus a new null-check pair; another chunk
+gains an unsigned `b.lo` comparison.
+
+The chunk that flips polarity lives in `vm_map.c` (it asserts with the
+`__FILE__` string `vm_map.c` and references the literal `service_name`) and
+calls into `vm_object.c`; the big 12 024 B chunk asserts with `vm_fault.c`.
+
+### E18.4 - Why this matters for the port
+
+The community reports the A12 DarkSword break starting at **18.7.2**.  The
+kernel-side change now measured here starts at **18.7.2** as well, in the
+subsystem the primitive lives in: `mach_vm_map(VM_FLAGS_FIXED |
+VM_FLAGS_OVERWRITE)` is a `vm_map.c` operation, and the racing `pwritev`
+goes through `copyio.c` (unchanged) into the kext's backing store, with
+`vm_object.c`/`vm_fault.c` in between.  The socket half of the technique is
+untouched.
+
+This does **not** prove the VM change is the killer, and it is not the only
+candidate: the AGX GPU firmware that backs `PurpleGfxMem` also changes with
+every release and is outside the kernelcache (E17.8).  What E18 does is move
+the mitigation hunt from "somewhere outside the image" to a **measured place
+inside the image**, with a **named release**, and it gives a concrete reason
+to expect 18.7.8 to behave like 18.7.2-18.7.10 and not like 18.7.1.
+
+### E18.5 - A correction to the port's premise (the app's own gate)
+
+Upstream's `momentarius/Info.plist` (fetched from `opa334/Dopamine` at tag
+`3.0.10`) is priority 999, devices `A12`/`A13`, range **15.0 - 26.0.1** - it
+covers 18.7.8 numerically, and our tree's copy matches it byte for byte.
+Upstream nevertheless reports `Unsupported` on 18.7.8 because
+`DOEnvironmentManager.isSupported` requires at least one **kernel** exploit
+for the device/version (`DOEnvironmentManager.m:778-792`): the PPL bypass is
+not enough.  So:
+
+- the PPL stage of the jailbreak on 18.7.8 is **already covered** by
+  upstream's `momentarius` (the bypass needs kernel r/w, which the kernel
+  exploit provides);
+- the open problem is exactly the **kernel stage**, and it needs a technique
+  that does not depend on the VM path that changed in 18.7.2 - or the proof
+  that the VM change does not actually break the race.
+
+### E18.6 - What E18 does not prove
+
+No exploit was executed.  The census proves which checks exist, not what they
+do to the race: a changed guard in `vm_map.c` can be a hardening that kills
+the primitive or a cosmetic rewrite.  Chunk boundaries are not XNU function
+boundaries, and the changed chunks are not named XNU functions yet (the
+`__func__` strings are absent for those).  The GPU-firmware half of the
+primitive remains unmeasured.
+
 ## Not done (explicitly)
 
 - No exploit has been run, on device or otherwise.
