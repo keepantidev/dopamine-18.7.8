@@ -1716,12 +1716,186 @@ remain - and the kernelcache was already swept TU by TU in E17.
 | --- | --- |
 | `tools/devicetree_diff.py` | structural diff of two device trees; parses Apple's container format *and* FDT; aligns nodes by name and compares property by property |
 
+## E25 - The code-level audit: OurSword against the shipped reference, and the three defects it found
+
+### E25.1 - Why this round exists
+
+E23 runs the *technique* end to end in the emulator, but the emulator is a
+Python port of the chain, not the chain itself: a logic bug inside
+`OurSword.m` - a loop that stops earlier than intended, a candidate that is
+rejected too eagerly, a check that never fires - is **invisible** to it,
+because the emulator implements the rule it was written to implement.
+
+The only shipped, device-validated implementation of the same technique in
+this tree is `DarkSword.m` (it works on 18.7.1).  So the remaining
+*code-level* risk is exactly one question, and it is answerable offline:
+**does our module do what the reference does?**  E25 answers it with a
+differential static checker.
+
+### E25.2 - The tool
+
+`tools/oursword_parity.py` compares `OurSword.m` with `DarkSword.m` and
+reports every divergence.  89 checks in seven groups:
+
+1. the primitive constants (OOB window, the `0x3f00` page boundary, the
+   hardcoded `inpcb`/`proc_info` offsets, the corrupted-filter marker, the
+   refcount delta, the kernelcache magic and its three typeinfo variants, the
+   socket-option numbers, the primitive length);
+2. the chain's data flow (how the inpcb base is derived from the filter
+   marker, how the neighbour is derived from `list_prev`, how the filter
+   pointer is repointed, which socket is the control socket, how the write is
+   verified);
+3. the **set of kernel struct fields** the primitive reads and writes - it
+   must be exactly the reference's set, so no extra (and PAC-protected)
+   field is ever touched;
+4. the OOB window geometry (the syscall pair, the remap flags,
+   `PurpleGfxMem`, the `OOB_SIZE`/`OOB_OFFSET` arguments, the page-by-page
+   outer scan, the mapping size);
+5. the scan rule;
+6. the candidate validation and the self-checks;
+7. a gross syntax check (balanced braces) - there is no Objective-C compiler
+   on this host, so this is the cheapest guard against a broken edit.
+
+It is wired into `tools/verify_oursword.py` (58 -> 145 checks) and has its
+own test file with negative tests.
+
+### E25.3 - Defect 1: the marker scan stopped at the wrong place
+
+`find_and_corrupt_socket()` searched the window for the oracle (the process
+name) and, behind it, for the corrupted-filter marker.  The loop condition
+was
+
+```c
+} while (found != NULL && searchStartIdx < OOB_SIZE);
+```
+
+which is the **inverse** of the reference's
+
+```c
+} while (found == NULL && searchStartIdx < OOB_SIZE);
+```
+
+Our condition kept scanning only while the oracle *had* been found and
+stopped as soon as it had not - so a name occurrence without a backing marker
+ended the scan of that window.  The reference has the opposite bias: it
+examines only the *first* occurrence of the name in the window and stops.
+
+The rule the emulator uses (and the correct one) is: **look at every
+occurrence**; after an occurrence without a marker, continue with the next
+one; stop when `memmem` finds nothing.
+
+```c
+while (searchStartIdx < OOB_SIZE) {
+    found = memmem(readBuffer + searchStartIdx, OOB_SIZE - searchStartIdx, ...);
+    if (!found) break;
+    ...
+    searchStartIdx = foundOffset + 1;   // next occurrence
+}
+```
+
+This is strictly more capable than the shipped implementation: the reference
+never looks at the second occurrence of the name in the window.
+
+### E25.4 - Defect 2: one foreign inpcb killed the whole attempt
+
+The kernel heap is shared.  The window can show another process' ICMPv6
+inpcb - and its name, because that is exactly what the oracle looks for.  The
+old code treated "this gencnt is not one of ours" as fatal:
+
+```c
+if (!isOurPcb) {
+    printf("[-] found freed PCB page\n");
+    return KERN_FAILURE;      // the attempt is lost
+}
+```
+
+One foreign inpcb in the window therefore aborted the attempt, and the
+exploit had to re-spray ~30 000 sockets and hope for a different window.
+
+Now every candidate is validated - *is it ours, does it have a newer
+neighbour to borrow, was it already used* - and a candidate that fails the
+test is **skipped**, not fatal; the scan continues with the next occurrence.
+
+Emulated: `--foreign-oracle` plants another process' inpcb and name in front
+of ours, and the chain still reaches the kernel base (10/10 stages).
+
+### E25.5 - Defect 3: the primitive was never checked against its own target
+
+The reference validates the corruption with one read: the *control* socket's
+filter pointer must no longer be the default filter.  That check passes even
+when the newer list neighbour belongs to **another process** - and in that
+case the primitive does not do what the exploit thinks it does: the 32-byte
+`getsockopt`/`setsockopt` on the rw socket would move data in *that*
+process' filter buffer, and the chain would go on to bump a `so_usecount` of
+an inpcb that is not ours.
+
+Two checks were added, both of them reads of our own inpcbs, both **before**
+anything irreversible is written:
+
+1. right after the corruption, in `find_and_corrupt_socket()`:
+
+   ```c
+   uint64_t neighbourGencnt = early_kread64(rwSocketPcb + INPCB_GENCNT_OFF);
+   if (neighbourGencnt != rwSocketGencnt) { ... return KERN_FAILURE; }
+   ```
+
+   The neighbour must be our own socket at `controlIdx + 1`; if it is not, the
+   chain aborts and the search continues with the next window instead of
+   corrupting a foreign socket's state;
+
+2. in `exploit_init()`, before `leak_sockets_forever()`: the derived
+   `controlSocketPcb` must be a kernel address **and** its gencnt must equal
+   the gencnt the oracle pointed at - i.e. the address the chain derived
+   through the list must be the inpcb it actually found.
+
+Emulated with `--fault neighbour`: the chain aborts with *"list neighbour is
+not our rw socket, aborting"* instead of moving data in the foreign buffer.
+
+### E25.6 - The harness must be able to fail
+
+`tests/test_oursword_parity.py` reintroduces each defect into a copy of the
+module and asserts that the checker notices:
+
+| injected defect | check that fires |
+| --- | --- |
+| the E25.3 loop condition | *marker scan keeps scanning after a name hit without a marker* |
+| a fixed `0x400` step instead of *next occurrence* | *marker scan resumes at the next occurrence of the oracle* |
+| a wrong marker constant | *constant corrupted filter marker (0xffffffffffff)* |
+| an extra kernel write | *written field set identical to reference* |
+| a broken inpcb-base derivation | *inpcb base derived from the filter marker* |
+
+### E25.7 - What E25 does and does not prove
+
+**Proves:** the module is now statically in parity with the shipped
+reference on every load-bearing invariant (89/89), the two places where the
+reference tolerates a defect are fixed, the emulator covers the new paths
+(foreign oracle skipped, foreign neighbour aborted), and the primitive can
+no longer be pointed at somebody else's socket by accident.
+
+**Does not prove:** anything about the device.  E25 is a *code* audit: it
+says the module does what the reference does, plus three things the reference
+gets wrong or never checks.  The two premises of the chain (the physical-OOB
+acquisition and the oracle's provenance) are untouched by this round, and the
+new self-checks can only *refuse* to proceed - they cannot make the physical
+window appear.  B0 stays **critical for any "works" claim**.
+
+### E25.8 - Tooling added in this round
+
+| file | what it is |
+| --- | --- |
+| `tools/oursword_parity.py` | differential static check of `OurSword.m` against `DarkSword.m` (89 checks) |
+| `tests/test_oursword_parity.py` | the parity checks plus five negative tests |
+
 ## Not done (explicitly)
 
 - No exploit has been run, on device or otherwise.  The chain has been run
   **against an offline model of the device** (E23), which is not the same
   thing: the model is only as good as its premises (the physical-OOB
   acquisition and the oracle's provenance are premises, see E23.6).
+- The E25 audit is a **code-level** audit: it compares `OurSword.m` with the
+  shipped `DarkSword.m` and proves the module's logic and offsets are
+  internally consistent with the device-validated reference.  It says nothing
+  about whether the technique still works on 18.7.8 - only the device run does.
 - No kernel offsets were guessed or hardcoded in upstream files; OurSword's two
   non-`koffsetof` offsets are pinned to the shipped ClearSword/DarkSword values
   (enforced by `tools/verify_oursword.py`) and flagged as not device-verified in

@@ -69,6 +69,32 @@ in E17, which leaves the **runtime physical heap** as the only unexplored
 place - and that is a device property.  The device run is the next step, not
 more offline work.
 
+**What E25 added (2026-11-16).**  The emulator models the *technique*, not
+the code in `OurSword.m`, so a logic bug inside the module was invisible to
+it.  A differential static checker against the shipped, device-validated
+reference (`tools/oursword_parity.py`, 89 checks, wired into
+`tools/verify_oursword.py`) compared the two and found **three defects**,
+all now fixed and re-checked:
+
+1. the marker scan's loop condition was the inverse of the reference's, so a
+   name occurrence without a backing marker ended the scan of the window;
+   the scan now continues with the *next* occurrence, exactly as the
+   emulator does;
+2. one foreign inpcb in the window (the kernel heap is shared) aborted the
+   whole attempt; a candidate that is not ours is now *skipped* and the scan
+   continues;
+3. the primitive was never checked against its own target: if the newer list
+   neighbour belonged to another process, the 32-byte read/write would have
+   moved data in that process' filter buffer.  Two read-only self-checks
+   (the neighbour's gencnt and the derived control inpcb's gencnt) now abort
+   the chain *before* anything irreversible is written.
+
+The emulator was extended to mirror the new rules (a foreign oracle in the
+heap is skipped, a foreign neighbour aborts the chain) and passes 10/10
+stages.  This is still a **code** audit: it does not move B0.  The physical
+-OOB acquisition and the oracle's provenance remain the two unverified
+premises, and only the device run can settle them.
+
 ## B1 - No *upstream* kernel exploit for iOS 18.7.8 (22H352) on A12
 
 Severity: **critical** (hard gate) - the ranges now cover the target, but the

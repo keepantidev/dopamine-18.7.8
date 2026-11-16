@@ -26,8 +26,11 @@ def run_chain(**kwargs):
     params = dict(socket_count=64, search_mappings=1, offsets_per_mapping=8)
     params.update(kwargs)
     emu = make_emu(fault=params.pop("fault", "none"),
-                   oob_hit=params.pop("oob_hit", True))
-    chain = emu_mod.Chain(emu, "Dopamine", lambda _msg: None)
+                   oob_hit=params.pop("oob_hit", True),
+                   foreign_oracle=params.pop("foreign_oracle", False))
+    logs = []
+    chain = emu_mod.Chain(emu, "Dopamine", logs.append)
+    chain.logs = logs
     ok = chain.run(**params)
     return ok, chain, emu
 
@@ -73,7 +76,7 @@ class TestHarnessHasTeeth(unittest.TestCase):
         ok, chain, _ = run_chain(fault="list")
         self.assertFalse(ok)
         stages = {name: good for name, good, _ in chain.stages}
-        self.assertFalse(stages["le_prev - 0x20 is the newer list neighbour"])
+        self.assertFalse(stages.get("le_prev - 0x20 is the newer list neighbour", False))
 
     def test_wrong_gencnt_offset_is_detected(self):
         ok, _, _ = run_chain(fault="gencnt")
@@ -84,6 +87,46 @@ class TestHarnessHasTeeth(unittest.TestCase):
         self.assertFalse(ok)
         self.assertTrue(emu.pac_traps)
         self.assertIsNotNone(emu.vm_fault_validate_cs())
+
+    def test_a_foreign_list_neighbour_aborts_the_chain(self):
+        """If the newer neighbour is not our socket, the chain must abort
+        instead of moving data in a foreign process' filter buffer."""
+        ok, chain, _ = run_chain(fault="neighbour")
+        self.assertFalse(ok)
+        self.assertTrue(any("not our rw socket" in msg for msg in chain.logs),
+                        chain.logs)
+
+
+class TestSharedHeapScenarios(unittest.TestCase):
+    """The kernel heap is shared: the window can show other processes' data."""
+
+    def test_a_foreign_oracle_in_front_of_ours_is_skipped(self):
+        ok, chain, emu = run_chain(foreign_oracle=True)
+        self.assertTrue(ok, "a foreign name occurrence must not stop the scan")
+        stages = {name: good for name, good, _ in chain.stages}
+        self.assertTrue(stages["physical OOB -> inpcb located and icmp6filt corrupted"])
+
+    def test_the_found_inpcb_is_ours(self):
+        ok, chain, _ = run_chain(foreign_oracle=True)
+        self.assertTrue(ok)
+        self.assertIn(chain.socket_pcb_ids[chain.control_idx], chain.target_inp_gencnt)
+
+    def test_the_foreign_name_really_is_in_the_window(self):
+        """Otherwise the skip path would never be exercised."""
+        ok, chain, emu = run_chain(foreign_oracle=True)
+        self.assertTrue(ok)
+        page = emu.heap_page_starts[0]
+        window = emu.kernel.read(page + 0x100, 0xf00)
+        offsets = []
+        start = 0
+        while True:
+            idx = window.find(b"Dopamine", start)
+            if idx < 0:
+                break
+            offsets.append(idx)
+            start = idx + 1
+        self.assertGreaterEqual(len(offsets), 2,
+                                "the window must show the foreign and our own name")
 
 
 class TestXnuSocketOptionSemantics(unittest.TestCase):

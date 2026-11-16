@@ -169,6 +169,31 @@ AOP, device tree - three are provably unchanged, and the fourth was already
 swept TU by TU (E17).  The runtime physical heap of the target device is the
 only place left, and it needs the device run.
 
+**Then the module itself was audited against the shipped reference (E25).**
+The emulator models the *technique*, not the code in `OurSword.m`, so a logic
+bug inside the module was invisible to it.  `tools/oursword_parity.py` now
+diffs `OurSword.m` against `DarkSword.m` - the shipped, device-validated
+implementation of the same technique - on every load-bearing invariant
+(constants, the chain's data flow, the exact set of kernel fields read and
+written, the window geometry, the scan rule).  It found **three defects**,
+all fixed and re-checked:
+
+1. the marker scan's loop condition was the inverse of the reference's, so a
+   name occurrence without a backing marker ended the scan of the window;
+   the scan now continues with the *next* occurrence, as the emulator does;
+2. one foreign `inpcb` in the shared kernel heap aborted the whole attempt;
+   a candidate that is not ours is now *skipped* and the scan continues;
+3. the primitive was never checked against its own target: if the newer list
+   neighbour belonged to another process, the 32-byte read/write would have
+   moved data in that process' filter buffer.  Two read-only self-checks now
+   abort the chain *before* anything irreversible is written.
+
+The emulator was extended to mirror the new rules (a foreign oracle in the
+heap is skipped, a foreign neighbour aborts the chain) and passes 10/10
+stages; the parity checker has five negative tests that re-inject each
+defect and assert it is caught.  This is still a **code** audit - it does not
+move device-level viability.
+
 ## What is here
 
 | Path | Purpose |
@@ -200,6 +225,7 @@ only place left, and it needs the device run.
 | `tools/im4p_unpack.py` | IM4P -> Mach-O unpacker (lzfse) |
 | `tools/check_environment.py` | Read-only host capability probe |
 | `tools/verify_oursword.py` | Static conformance check for `Exploits/OurSword` |
+| `tools/oursword_parity.py` | Differential check of `OurSword.m` against the shipped `DarkSword.m` (E25) |
 | `tools/kernel_functions.py` | Function index of a stripped kernelcache (`bl` targets + `pacibsp` + post-`ret`/post-tail-call) |
 | `tools/func_census.py` | Per-TU guard/compare census on real function boundaries, compared across builds |
 | `tools/func_names.py` | Names a stripped function from the `__func__`/`__FILE__` strings it references |

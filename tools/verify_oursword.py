@@ -43,6 +43,9 @@ CLEARSWORD_SOCKET_C = EXPLOITS / "ClearSword" / "exploit" / "socket.c"
 DARKSWORD_M = EXPLOITS / "DarkSword" / "DarkSword.m"
 EMU_PY = REPO_ROOT / "tools" / "oursword_emu.py"
 
+sys.path.insert(0, str(REPO_ROOT / "tools"))
+import oursword_parity  # noqa: E402
+
 
 @dataclass
 class Check:
@@ -193,6 +196,10 @@ def verify(oursword_m: Path = OURSWORD_M,
             ("emulator guards every kernel write", "_kernel_write"),
         ):
             add(label, token in emu_src)
+
+    # --- 8. differential parity with the shipped reference implementation ---
+    for c in oursword_parity.parity_checks(oursword_m=oursword_m, darksword_m=darksword_m):
+        add(f"parity: {c.name}", c.ok, c.detail)
 
     return checks
 
