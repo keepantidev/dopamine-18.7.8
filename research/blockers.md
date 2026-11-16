@@ -22,6 +22,27 @@ rather than guessed: `inpcb.inp_gencnt` (`0x78`, matching
 this is NOT a working claim. See `Exploits/OurSword/README.md`. Until B1's
 validation steps pass, no working claim can be made.
 
+**What E23 added (2026-11-16).**  The chain has now been run end to end
+against an offline model of the device (`tools/oursword_emu.py`), stage by
+stage, and it passes on the **real 18.7.8 XS header** and on 18.7.1: the
+physical window -> `inpcb` -> `icmp6filt` corruption, the 32-byte kernel
+read/write, `leak_sockets_forever`, the kernel base, and the 18.7.2+ PAC check
+all behave as the exploit expects.  The list geometry the exploit relies on
+(`le_prev - 0x20` = the newer neighbour) was *proved* against XNU's
+`LIST_INSERT_HEAD`, and the harness is shown to fail on four injected faults.
+
+This narrows B0 from "the chain is a sketch" to "the chain is **internally
+consistent and offset-correct on the real image**, but its two premises are
+unverified":
+
+1. the physical-OOB acquisition (the IOSurface page must come back to the
+   kernel heap while the copy is in flight) - a device property;
+2. the oracle (why the process name sits next to the `inpcb` in kernel
+   memory) - undocumented.
+
+Neither can be settled offline.  Until the device run passes, B0 remains
+**critical for any "works" claim**.
+
 ## B1 - No *upstream* kernel exploit for iOS 18.7.8 (22H352) on A12
 
 Severity: **critical** (hard gate) - the ranges now cover the target, but the
@@ -401,8 +422,8 @@ GPU-resident patchfinder, and any actual execution on hardware.
 
 ## B7 - The escalation stage may not write `vm_map->pmap` on 18.7.2+
 
-Severity: **medium** (offline, actionable, and it changes what the exploit may
-do after the primitive).
+Severity: **medium -> low for OurSword** (offline, actionable, and it changes
+what the exploit may do after the primitive).
 
 Since 18.7.2 the page-fault path authenticates the pmap pointer of the
 faulting process's own map (`vm_fault_validate_cs()`, `vm_fault.c:3201-3202`).
@@ -420,6 +441,23 @@ Consequences for the port:
   (`ptrauth.sign` with the key of `ptrauth_key_process_independent_data` and
   the modifier `0x250c | address-of-field`), which is not available from
   userland - so the step has to be replaced, not patched.
+
+**E23 downgraded this for our own exploit.**  The emulated chain performs
+exactly three kernel writes, and the emulator now watches *every* kernel write
+the chain makes (one choke point, `_kernel_write`, with the PAC guard on it -
+before E23 the guard watched a path the chain never took, so the stage was
+vacuous).  The recorded overlap list is **empty**, and the modelled
+`vm_fault_validate_cs()` returns "no PAC-protected field was touched" on both
+18.7.8 and 18.7.1.  So for **OurSword** the 18.7.2 hardening cannot fire:
+the chain only writes `inpcb.inp6_icmp6filt` (`0x148`), `inp6_cksum`/
+`inp6_hops` (`0x150`) and `socket.so_usecount` - none of which is an
+authenticated field, and none of which is `vm_map->pmap` or `task->map`.
+
+The blocker stays **open for the upstream `ClearSword`/`DarkSword` flows**,
+whose escalation stage is not in this repository's emulation, and for any
+*future* OurSword stage that would redirect a map.  The negative test exists:
+`python tools/oursword_emu.py --fault pac` shows what the harness would
+report if a write did land there.
 
 The device run (next action 1) is what tells us which half actually fails;
 if the failure is a panic on the fault path, this blocker is the one that

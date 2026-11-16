@@ -126,6 +126,30 @@ advantage over the window the community reports as broken. Device-level
 viability stays UNCONFIRMED until built and run on a device you own. See
 `research/experiment-log.md` (E11-E22).
 
+**The chain itself was then run offline, end to end (E23).**
+`tools/oursword_emu.py` models the device - kernel memory, the BSD socket
+option path exactly as `icmp6_ctloutput()` implements it, `proc_info`, the
+physical OOB window and the 18.7.2+ `vm_fault_validate_cs()` PAC trap - and
+runs `Exploits/OurSword/OurSword.m` against it in the exploit's own order.  It
+passes **9/9 stages on the real 18.7.8 XS header and on 18.7.1**: the
+physical window finds the `inpcb`, the `icmp6filt` corruption is confirmed by
+read-back, the 32-byte kernel read/write works, `leak_sockets_forever` bumps
+the refcounts, the kernel base is found, and no PAC-protected field is
+touched.  Three things were settled in the process:
+
+- the list geometry the exploit relies on (`le_prev - 0x20` = the **newer**
+  neighbour) is now **proved** against XNU's `LIST_INSERT_HEAD`, not assumed;
+- the exploit's kernel-base constants match the real 22H352 Mach-O header
+  (`0x100000cfeedfacf` / `0xc00000002`);
+- the chain writes **no** PAC-protected field, so the 18.7.2 hardening cannot
+  fire for it (B7 downgraded for OurSword).
+
+The harness is shown to be able to fail: four injected faults (`--no-oob`,
+`--fault list|gencnt|pac`) are each detected and asserted in
+`tests/test_oursword_emu.py`.  What the emulation still does **not** prove is
+the physical-OOB acquisition half and the oracle's provenance - both are
+premises of the model (E23.6).
+
 ## What is here
 
 | Path | Purpose |
@@ -151,6 +175,7 @@ viability stays UNCONFIRMED until built and run on a device you own. See
 | `tools/verify_inpcb_offsets.py` | Direct offset probe against a kernelcache |
 | `tools/kext_diff.py` | Function-level diff of two kext filesets |
 | `tools/exploit_dryrun.py` | Emulator for the kernel's `icmp6_ctloutput` handler |
+| `tools/oursword_emu.py` | Offline model of the device; runs the whole OurSword chain end to end (E23) |
 | `tools/ipsw_manifest.py` | IPSW central-directory diff by CRC32 (no download) |
 | `tools/im4p_unpack.py` | IM4P -> Mach-O unpacker (lzfse) |
 | `tools/check_environment.py` | Read-only host capability probe |

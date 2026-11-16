@@ -1405,9 +1405,185 @@ validation goes through.  Consequences:
   that is measured.
 - No exploit was executed and nothing was tested on hardware.
 
+## E23 - The whole chain emulated: OurSword runs end to end offline, on the real 18.7.8 header
+
+E15 executed the kernel's `icmp6_ctloutput` **handler** on the real image.  E23
+goes one level up: it emulates the **device** and runs
+`Application/Dopamine/Exploits/OurSword/OurSword.m` against it, stage by stage,
+the way the exploit itself orders them.
+
+### E23.1 - Tooling added in this round
+
+| file | what it is |
+| --- | --- |
+| `tools/oursword_emu.py` | the device model + a 1:1 port of the OurSword chain |
+| `tests/test_oursword_emu.py` | 22 tests: the chain, the XNU socket-option semantics, the list geometry, the PAC model, the real kernel headers |
+
+The model contains, in one process:
+
+- **kernel memory** - sparse 16 KiB pages, a kalloc-style heap, the `inpcb`
+  hash list wired exactly the way XNU's `LIST_INSERT_HEAD` does;
+- **the BSD socket option path** - `setsockopt`/`getsockopt(IPPROTO_ICMPV6,
+  ICMP6_FILTER)` implemented as `icmp6_ctloutput()` does in
+  `bsd/netinet6/icmp6.c:3083`: `sooptcopyin(sopt, inp->in6p_icmp6filt,
+  optlen, optlen)` for SET, `sooptcopyout(sopt, inp->in6p_icmp6filt,
+  min(32, optlen))` for GET, `EINVAL` on a NULL filter, `EMSGSIZE` unless
+  `optlen` is 0 or 32, and the RFC 3542 zero-length clear
+  (`ICMP6_FILTER_SETPASSALL` = `memset(filterp, 0xff, 32)`,
+  `bsd/netinet/icmp6.h:623`).  **Both operations copy through the pointer** -
+  that is the property the whole technique rests on;
+- **`proc_info(PROC_INFO_CALL_PIDFILEPORTINFO, PIDFILEPORTSOCKETINFO)`** -
+  the socket-info payload with `inp_gencnt` at `+0x110`;
+- **the physical out-of-bounds window** - the IOSurface page the kernel heap
+  took back, addressed by the seek offset inside the search mapping, so a
+  write and the verification read that follows it land on the *same* physical
+  page, as on the device;
+- **the 18.7.2+ `vm_fault_validate_cs()` trap** - `vm_map->pmap` (`0x40`) and
+  `task->map` (`0x28`) carry a pseudo-signature; a raw write into either one
+  destroys it and the next read reports `brk #0xc472`.
+
+Every struct offset the model uses is the one that was verified against the
+real kernelcaches (E15/E16/E21) - nothing is invented for the emulation.
+
+### E23.2 - The nine stages, and the result
+
+`Chain.run()` is the exploit's own order: spray -> link -> find -> corrupt ->
+32-byte read -> 32-byte write -> read the next inpcb -> `leak_sockets_forever`
+-> kernel base -> PAC check.
+
+| kernel | header from the real image | result |
+| --- | --- | --- |
+| `kc_1878_xs.decompressed` (XS, 18.7.8 22H352) | `base 0xfffffff007004000`, magic `0x100000cfeedfacf`, typeinfo `0xc00000002` | **PASS 9/9** |
+| `kc_1871.decompressed` (XS, 18.7.1 22H31) | same three values | **PASS 9/9** |
+
+```
+$ python tools/oursword_emu.py --label 18.7.8-XS \
+      --kernel C:/Users/keepa/Downloads/kernelcache_diff/kc_1878_xs.decompressed
+  [PASS] physical OOB -> inpcb located and icmp6filt corrupted: attempts=1 socketPcbIds=64
+  [PASS] le_prev - 0x20 is the newer list neighbour: control=#1 rw=0xfffffff020000ca0 expected=0xfffffff020000ca0
+  [PASS] 32 byte kernel read primitive: read 0x1122334455667788 from 0xfffffff020003000
+  [PASS] 32 byte kernel write primitive: wrote 0xdeadbeefcafebabe at 0xfffffff020003000
+  [PASS] read the next inpcb through the primitive: controlSocketPcb=0xfffffff0200007c0
+  [PASS] leak_sockets_forever (so_usecount bump)
+  [PASS] kernel base discovery: textPtr=0xfffffff007005000 kernelBase=0xfffffff007004000
+  [PASS] 18.7.2+ vm_fault_validate_cs() PAC check: no PAC-protected field was touched
+  [PASS] no PAC-protected field was written: clean
+RESULT 18.7.8-XS: PASS
+```
+
+The header check is not a constant: `kernel_header_bytes()` reads the Mach-O
+header out of the **decompressed kernelcache** and compares it against the two
+constants the exploit uses.  On 22H352 they match exactly
+(`0x100000cfeedfacf` / `0xc00000002`), so the exploit's `locate_kernel_base`
+would find the base of the real 18.7.8 kernel.
+
+### E23.3 - The list geometry, proved instead of assumed
+
+The exploit derives the read-write socket's `inpcb` from the list:
+
+```c
+inpListNextPointer = *(uint64_t *)(readBuffer + pcbStartOffset + 0x28) - 0x20;
+```
+
+XNU's `LIST_INSERT_HEAD` (`sys/queue.h`) for a non-empty list does
+
+```c
+elm->le_next = list->lh_first;   list->lh_first = elm;
+elm->le_prev = &list->lh_first;  elm->le_next->le_prev = &elm->le_next;
+```
+
+so for every element **except the newest**, `le_prev` points at the `le_next`
+slot of the element inserted *after* it - the **newer** neighbour - and
+`le_prev - offsetof(inpcb, list_next)` is exactly that neighbour's `inpcb`
+base.  The newest element's `le_prev` points at the list head itself, which is
+why the exploit rejects the last socket ("found last PCB").
+
+The emulator builds the list with those exact rules and asserts the
+derivation:
+
+- `le_prev - 0x20 == inpcbs[i+1]` for every element but the newest;
+- the newest element's `le_prev == &list_head`;
+- the chain's `rw_socket_pcb` equals `inpcbs[control_idx + 1]`, i.e. the
+  exploit's `socket_ports[control_idx + 1]` really is the socket whose
+  `inp6_icmp6filt` gets repointed.
+
+That resolves the one place where the shipped `ClearSword`/`DarkSword` code
+looks self-contradictory ("the previous element in the list is next in the
+list, because new inpcbs are inserted at the head") - it is correct, and the
+reason is the `LIST_INSERT_HEAD` code above.
+
+### E23.4 - The harness must be able to fail
+
+A chain that passes against a model nobody can make fail proves nothing.  The
+emulator therefore injects faults (`--fault`):
+
+| injected fault | what the harness reports |
+| --- | --- |
+| `--no-oob` (the physical page never comes back) | FAIL at "physical OOB -> inpcb located" |
+| `--fault list` (the `le_next` slot moved by 8) | FAIL at "le_prev - 0x20 is the newer list neighbour", and every later stage fails |
+| `--fault gencnt` (`inp_gencnt` at `0x70` instead of `0x78`) | FAIL at the PCB stage - "found a PCB that is not ours" |
+| `--fault pac` (a write lands on `vm_map->pmap`) | FAIL at the PAC stage - `brk #0xc472 on _vm_map.pmap`, plus the overlap report |
+
+All four are asserted in `tests/test_oursword_emu.py`, together with the clean
+run, the XNU socket-option semantics (EINVAL / EMSGSIZE / clamp / zero-length
+clear), the marker bytes, the list geometry, the PAC model and the two real
+kernel headers.  The whole repository suite is **103 tests, all passing**.
+
+### E23.5 - Five model bugs the emulation found (and fixed)
+
+The first end-to-end runs failed, and every failure was in the *model*, not in
+the exploit - but two of them had to be fixed before the model could be
+trusted, and they are worth recording because they are easy to get wrong:
+
+1. **The physical window must be pinned per seek offset.**  The first version
+   advanced to the next physical page on every read *and* every write, so the
+   corruption write landed on one page and the verification read showed
+   another - the chain could never confirm its own write.  On the device both
+   hit the same physical page.  Fixed by deriving the page from the seek
+   offset.
+2. **The PAC model has to canonicalise the pointer.**  A kernel pointer is
+   48-bit sign-extended; stripping the signature must keep the low 48 bits.
+   The first version stripped the *top* 16 bits of the 64-bit value, so a
+   correctly signed field never authenticated and the check fired on every
+   run - a false positive that would have hidden a real one.
+3. **The PAC guard was watching a dead path.**  The chain's writes go through
+   `setsockopt` -> `sooptcopyin`, not through the emulator's `kwrite()`
+   helper, so the "no protected field was written" stage was vacuous.  All
+   kernel writes now go through one choke point that records the overlap.
+4. **`proc_info` must report the kernel's own bookkeeping.**  The first
+   version re-read `inpcb.inp_gencnt` out of memory, which made the model
+   self-consistent even when the in-memory offset was wrong.  The kernel
+   fills the payload from `fill_socketinfo`; the model now keeps the
+   authoritative value per socket, so a wrong `inpcb` offset shows up as the
+   real failure it would be on a device ("found a PCB that is not ours").
+5. **`ICMP6_FILTER_SETPASSALL` is `memset(filterp, 0xff, 32)`**, not
+   "first word set, rest cleared" - the macro was misremembered and the XNU
+   header was re-read.
+
+### E23.6 - What E23 does not prove
+
+- **The physical-OOB acquisition half is a parameter of the model**
+  (`oob_hit`), not a result.  That the IOSurface page is handed back to the
+  kernel heap while the copy is in flight is a device property that offline
+  work cannot establish.
+- **The oracle's provenance is an assumption.**  The exploit scans the window
+  for its own executable name and for the `0x0000ffffffffffff` marker.  The
+  marker is *not* corruption - it is `inp6_cksum = -1` and `inp6_hops = -1`
+  (E15) - but the exact reason the process name is in kernel memory next to
+  the `inpcb` is not documented anywhere; the model places it there.
+- **The race timings** (the `mach_vm_map` vs `pwritev` race, the
+  `highestSuccessIdx + 100` attempts, the `usleep(1)`) are not modelled.
+- **The GPU-side patchfinder of `momentarius`** and the whole post-exploit
+  stage (PPL bypass, bootstrap, Sileo) are outside the model - E23 covers the
+  kernel primitive only.
+- Nothing was executed on hardware; the device run is still outstanding (B0).
+
 ## Not done (explicitly)
 
-- No exploit has been run, on device or otherwise.
+- No exploit has been run, on device or otherwise.  The chain has been run
+  **against an offline model of the device** (E23), which is not the same
+  thing: the model is only as good as its premises (the physical-OOB
+  acquisition and the oracle's provenance are premises, see E23.6).
 - No kernel offsets were guessed or hardcoded in upstream files; OurSword's two
   non-`koffsetof` offsets are pinned to the shipped ClearSword/DarkSword values
   (enforced by `tools/verify_oursword.py`) and flagged as not device-verified in

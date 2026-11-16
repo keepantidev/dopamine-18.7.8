@@ -41,6 +41,7 @@ OURSWORD_PLIST = OURSWORD / "Info.plist"
 INFO_H = REPO_ROOT / "BaseBin" / "libjailbreak" / "src" / "info.h"
 CLEARSWORD_SOCKET_C = EXPLOITS / "ClearSword" / "exploit" / "socket.c"
 DARKSWORD_M = EXPLOITS / "DarkSword" / "DarkSword.m"
+EMU_PY = REPO_ROOT / "tools" / "oursword_emu.py"
 
 
 @dataclass
@@ -167,6 +168,31 @@ def verify(oursword_m: Path = OURSWORD_M,
         len(ranges) == 1 and ranges[0].get("Start") == "18.7.8" and ranges[0].get("End") == "18.7.8")
     add("Info.plist requirements == [contiguousMapping]",
         plist.get("DPExploitRequirements") == ["contiguousMapping"])
+
+    # --- 7. the offline emulator must stay a faithful port of the module ---
+    add("tools/oursword_emu.py exists", EMU_PY.exists())
+    if EMU_PY.exists():
+        emu_src = _read(EMU_PY)
+        for name, value in (
+            ("OOB_OFFSET", "0x100"),
+            ("OOB_SIZE", "0xF00"),
+            ("EARLY_KRW_LENGTH", "0x20"),
+            ("OFF_INPCB_GENCNT", "0x78"),
+            ("OFF_INPCB_ICMP6FILT", "0x148"),
+            ("OFF_PROCINFO_GENCNT", "0x110"),
+            ("OFF_SOCKET_USECOUNT", "0x254"),
+        ):
+            add(f"emulator constant {name} == {value}",
+                re.search(rf"^{name}\s*=\s*{re.escape(value)}\b", emu_src, re.M) is not None)
+        for label, token in (
+            ("emulator uses the 0x0000ffffffffffff marker", "0x0000FFFFFFFFFFFF"),
+            ("emulator uses the kernelcache magic", "0x100000CFEEDFACF"),
+            ("emulator uses the arm64e typeinfo", "0xC00000002"),
+            ("emulator uses the proc_info offset", "OFF_PROCINFO_GENCNT"),
+            ("emulator reads the real kernel header", "kernel_header_bytes"),
+            ("emulator guards every kernel write", "_kernel_write"),
+        ):
+            add(label, token in emu_src)
 
     return checks
 

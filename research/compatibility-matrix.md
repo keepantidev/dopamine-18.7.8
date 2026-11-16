@@ -189,6 +189,37 @@ That is a restriction on the **escalation** stage, not on the primitive
 (whose writes never touch that field), and it is the only VM-side behavioural
 difference measured between 18.7.1 and 18.7.8.
 
+### The whole chain, emulated (E23)
+
+`tools/oursword_emu.py` models the device (kernel memory, the BSD socket
+option path, `proc_info`, the physical OOB window, the 18.7.2+ PAC trap) and
+runs `Exploits/OurSword/OurSword.m` against it in the exploit's own order.
+
+| kernel | stages | result |
+| --- | --- | --- |
+| `kc_1878_xs` (XS, 18.7.8 22H352) | 9/9 | **PASS** |
+| `kc_1871` (XS, 18.7.1 22H31) | 9/9 | **PASS** |
+
+The stages are: physical OOB -> `inpcb` located -> `icmp6filt` corrupted ->
+`le_prev - 0x20` is the newer list neighbour -> 32-byte kernel read ->
+32-byte kernel write -> read the next `inpcb` -> `leak_sockets_forever` ->
+kernel base -> the 18.7.2+ `vm_fault_validate_cs()` PAC check.
+
+What this adds to the table above:
+
+- the exploit's two kernel-base constants match the **real 18.7.8 header**
+  (`0x100000cfeedfacf` / `0xc00000002` at `0xfffffff007004000`);
+- the list geometry the exploit depends on (`le_prev - 0x20` = the newer
+  neighbour) is **proved** against XNU's `LIST_INSERT_HEAD`, not assumed;
+- the chain writes **no** PAC-protected field, so the 18.7.2 hardening cannot
+  fire for it (B7 downgraded for OurSword);
+- the harness **can fail**: four injected faults (`--no-oob`, `--fault
+  list|gencnt|pac`) are each detected and asserted in
+  `tests/test_oursword_emu.py`.
+
+What it does **not** add: the physical-OOB acquisition half and the oracle's
+provenance are premises of the model, not results (E23.6).
+
 ## Target: iPhone XS (A12, arm64e), iOS 18.7.8 (22H352)
 
 | Type | Available? | Selected |
