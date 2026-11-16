@@ -43,6 +43,32 @@ unverified":
 Neither can be settled offline.  Until the device run passes, B0 remains
 **critical for any "works" claim**.
 
+**What E24 added (2026-11-16).**  The branch of the hypothesis that put the
+break "outside the kernelcache - in the AGX GPU firmware or the device tree"
+is now **ruled out by byte comparison** between the build the community reports
+as working (18.7.1) and the target (18.7.8):
+
+- **AGX firmware** (`armfw_g11p.im4p`): identical Mach-O layout, **27 changed
+  bytes in `__TEXT` (the build date and two 16-byte UUIDs), 0 in `__DATA`** -
+  no instruction changed;
+- **AOP firmware** (`aopfw-iphone11aop.RELEASE.im4p`): **71 changed bytes**, all
+  of them build stamps and the build UUID;
+- **device tree** (`DeviceTree.d321ap.im4p`, XS): **3 changed properties** - the
+  baseband `imeisv` character and two build stamps.  Every GPU/AGX/IOMMU
+  property, every `MemoryMapReserved-*` region and every `reg` mapping is
+  identical, so the physical memory map the out-of-bounds window relies on is
+  the same on both builds.
+
+`momentarius`'s A12 patchfinder is pattern based, and the patterns
+(`"uuid"`, `mrs x8, SCTLR_EL1` at `__TEXT+0x53ad`) sit at the same offsets in
+both firmware builds, so the PPL stage is unaffected.
+
+Of the four places the break could hide (kernelcache, AGX, AOP, device tree),
+three are now provably unchanged; the kernelcache was already swept TU by TU
+in E17, which leaves the **runtime physical heap** as the only unexplored
+place - and that is a device property.  The device run is the next step, not
+more offline work.
+
 ## B1 - No *upstream* kernel exploit for iOS 18.7.8 (22H352) on A12
 
 Severity: **critical** (hard gate) - the ranges now cover the target, but the
@@ -472,11 +498,16 @@ bit.
    writable volume.  Signing it with a personal Apple ID (Sideloadly) and
    installing it is the next action, and it is deferred until the user
    connects the phone.
-2. **Compare the AGX firmware / DeviceTree** between 18.7.1 and 18.7.6 in
-   detail (the manifests differ; the payload can be fetched with
-   `tools/ipsw_manifest.py --fetch` and unpacked with `tools/im4p_unpack.py`).
+2. ~~**Compare the AGX firmware / DeviceTree** between 18.7.1 and 18.7.6 in
+   detail~~ - **done in E24**: AGX code identical (27 bytes of build stamp in
+   `__TEXT`, 0 in `__DATA`), AOP code identical (71 bytes of stamps), device
+   tree differs in 3 properties (baseband `imeisv` + two build stamps); no GPU,
+   IOMMU or memory-map property changed.  The "outside the kernelcache" branch
+   of the hypothesis is ruled out.
 3. **Run `OurSword` on an owned A12 device** and watch for panics (B0).  The
    exploit is in the project and in the artifact; it has never been executed.
+   This is now the **only** remaining unexplored place: the kernelcache was
+   swept TU by TU (E17), and everything outside it is byte-identical (E24).
 4. If a kernel primitive is viable, extend XPF offsets for 22H352.
 5. Only after BUILD/DEVICE verification, consider treating the support data as
    real.

@@ -150,6 +150,25 @@ The harness is shown to be able to fail: four injected faults (`--no-oob`,
 the physical-OOB acquisition half and the oracle's provenance - both are
 premises of the model (E23.6).
 
+**Then everything outside the kernelcache was compared (E24).**  The AGX GPU
+firmware, the AOP firmware and the device tree of the XS were fetched from the
+18.7.1 and the 18.7.8 IPSW and diffed:
+
+- **AGX**: identical Mach-O layout, **27 changed bytes in `__TEXT`** (the build
+  date and two 16-byte UUIDs), **0 in `__DATA`** - not one instruction changed;
+- **AOP**: **71 changed bytes**, all of them build stamps;
+- **device tree**: **3 changed properties** - the baseband `imeisv` character
+  and two build stamps.  Every GPU/AGX/IOMMU property, every
+  `MemoryMapReserved-*` region and every `reg` mapping is identical, so the
+  physical memory map the out-of-bounds window depends on did not change.
+
+`momentarius`'s A12 patchfinder is pattern based, and its patterns (`"uuid"`,
+`mrs x8, SCTLR_EL1` at `__TEXT+0x53ad`) sit at the same offsets in both
+firmware builds.  So of the four places a break could hide - kernelcache, AGX,
+AOP, device tree - three are provably unchanged, and the fourth was already
+swept TU by TU (E17).  The runtime physical heap of the target device is the
+only place left, and it needs the device run.
+
 ## What is here
 
 | Path | Purpose |
@@ -176,6 +195,7 @@ premises of the model (E23.6).
 | `tools/kext_diff.py` | Function-level diff of two kext filesets |
 | `tools/exploit_dryrun.py` | Emulator for the kernel's `icmp6_ctloutput` handler |
 | `tools/oursword_emu.py` | Offline model of the device; runs the whole OurSword chain end to end (E23) |
+| `tools/devicetree_diff.py` | Structural diff of two Apple device trees (container format and FDT) (E24) |
 | `tools/ipsw_manifest.py` | IPSW central-directory diff by CRC32 (no download) |
 | `tools/im4p_unpack.py` | IM4P -> Mach-O unpacker (lzfse) |
 | `tools/check_environment.py` | Read-only host capability probe |

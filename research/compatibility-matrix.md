@@ -220,6 +220,29 @@ What this adds to the table above:
 What it does **not** add: the physical-OOB acquisition half and the oracle's
 provenance are premises of the model, not results (E23.6).
 
+### Everything outside the kernelcache (E24)
+
+The AGX GPU firmware, the AOP firmware and the device tree of the XS were
+compared byte-wise / structurally between 18.7.1 (the build the community
+reports as working) and 18.7.8 (the target):
+
+| artefact | changed | what changed |
+| --- | --- | --- |
+| AGX `armfw_g11p.im4p` | 27 B in `__TEXT`, 0 B in `__DATA` | build date + two 16-byte UUIDs - **no instruction** |
+| AOP `aopfw-iphone11aop.RELEASE.im4p` | 71 B | build stamps + build UUID - **no code** |
+| `DeviceTree.d321ap.im4p` | 3 properties | baseband `imeisv` (`;` -> `<`), `device-tree-tag`, `time-stamp` |
+
+Every GPU/AGX/IOMMU property, every `MemoryMapReserved-*` region and every
+`reg` mapping in the device tree is identical, so the physical memory map the
+out-of-bounds window depends on did not change.  `momentarius`'s A12
+patchfinder patterns (`"uuid"`, `mrs x8, SCTLR_EL1` at `__TEXT+0x53ad`) sit at
+the same offsets in both firmware builds.
+
+Consequence: of the four places a break could hide (kernelcache, AGX, AOP,
+device tree), three are provably unchanged and the fourth was already swept TU
+by TU (E17).  The runtime physical heap of the target device is the only
+remaining unexplored place, and it needs the device run.
+
 ## Target: iPhone XS (A12, arm64e), iOS 18.7.8 (22H352)
 
 | Type | Available? | Selected |

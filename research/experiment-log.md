@@ -1578,6 +1578,144 @@ trusted, and they are worth recording because they are easy to get wrong:
   kernel primitive only.
 - Nothing was executed on hardware; the device run is still outstanding (B0).
 
+## E24 - The parts outside the kernelcache: AGX firmware, AOP firmware and the device tree
+
+The blocker list said the remaining suspect for an A12 break was "the AGX GPU
+firmware or the device tree, which are outside the kernelcache and change in
+nearly every release".  All three outside-the-kernel artefacts were fetched
+from the 18.7.1 and the 18.7.8 IPSW and compared byte-wise and structurally.
+
+| artefact | member | 18.7.1 | 18.7.8 |
+| --- | --- | --- | --- |
+| AGX GPU firmware | `Firmware/agx/armfw_g11p.im4p` | 1 152 593 B | 1 152 593 B |
+| AOP firmware | `Firmware/AOP/aopfw-iphone11aop.RELEASE.im4p` | 1 691 673 B | 1 691 673 B |
+| Device tree (XS) | `Firmware/all_flash/DeviceTree.d321ap.im4p` | 207 604 B | 207 612 B |
+
+### E24.1 - The AGX GPU firmware: same code, different build stamp
+
+The AGX blob is an Apple "bag"/DER container, not a plain IM4P payload
+(`tools/im4p_unpack.py` refuses it: "unrecognised payload prefix"), so the
+Mach-O inside was located by hand - it starts at file offset `0x59`:
+
+```
+Mach-O @0x59, filetype 5 (MH_EXECUTE)
+__TEXT  vm 0x0        vmsize 0x48000   file 0x4000
+__DATA  vm 0x48000    vmsize 0xcc000   file 0x4c000
+LC_UUID @ file 0x840
+```
+
+The two builds have an **identical Mach-O layout** and differ in exactly three
+places:
+
+| region | change |
+| --- | --- |
+| file `0x8a1`, 16 B | `LC_UUID` payload |
+| `__TEXT+0x426d`, 16 B | the firmware build UUID |
+| `__TEXT+0x43d0f`..`0x43d23`, 7 chunks | the build-date string (`"Agy 11 2025 11 2025  23:44:53"` -> `"Mar  4 2026  4 2026  22:07:24"`) |
+
+Totals: **`__TEXT` 27 changed bytes out of 294 912, `__DATA` 0 out of 835 584.**
+No instruction changed.
+
+That matters because `momentarius`'s A12 PPL bypass is *pattern based*, not
+offset based (`momentarius_a12.c: gfx_run_patchfinder`): it searches the GPU
+text for the ASCII `"uuid"`, reads the 64-bit data pointer at `res+0x38`, and
+then scans the same page for `mrs x8, SCTLR_EL1` (`0xd5381008`) or
+`mrs x29, SCTLR_EL1` (`0xd538101d`) to get the hook offset.  Both builds were
+searched with the same patterns:
+
+| pattern | 18.7.1 | 18.7.8 |
+| --- | --- | --- |
+| `"uuid"` (cstring) | file `0x825d` | file `0x825d` |
+| `mrs x8, SCTLR_EL1` (`0xd5381008`) | `__TEXT+0x53ad`, 2 hits | `__TEXT+0x53ad`, 2 hits |
+| `mrs x29, SCTLR_EL1` (`0xd538101d`) | absent | absent |
+| value at `res+0x38` | zeros in the file (patched by the GPU loader at run time) | identical |
+
+So the patchfinder finds the same thing in the same place, the method selection
+(`method == 1`, the `x8` variant) is unchanged, and the only field that moved
+nearby - the build UUID at `res+0x10` - is not read by the patchfinder.
+
+### E24.2 - The AOP firmware: 71 bytes, all of them a date
+
+```
+22 runs, 71 changed bytes out of 1 691 673
+  0xd89  , 16 B  build UUID
+  0x122d , 16 B  build UUID
+  0xb1426..0xb1438  "Aug 11 2025  23:44:53" -> "Mar  4 2026  22:07:24"
+  0xbcdc4..0xbcdd6  "Aug 11 2025  23:59:24" -> "Mar  4 2026  21:21:42"
+  0x10aa05, 4 B    "1825" -> "2189"
+  0x1296dd..0x1296f9  the same build date, third copy
+```
+
+No code change either.
+
+### E24.3 - The device tree: three properties, none of them ours
+
+`DeviceTree.d321ap.im4p` does **not** contain a flattened device tree.  It is
+Apple's own container format, which had to be reverse-engineered before it
+could be compared; `tools/devicetree_diff.py` now parses it (and still parses
+real FDTs).  The format is a flat list of nodes:
+
+```
+node := u32 num_props
+        u32 aux
+        prop[num_props]
+
+prop := char name[32]        (NUL padded)
+        u32 value_len        (bit 31 set: the value is a C string)
+        u8  value[value_len] (padded to 4 bytes)
+```
+
+The parser consumes both blobs **exactly** - 299 nodes, cursor `0x32afc` = file
+size - and the node's own name comes from its `name` property.
+
+The structural diff 18.7.1 -> 18.7.8 for the XS (`d321ap` = iPhone11,2):
+
+```
+changed properties: 3
+  baseband    : imeisv          : string ";" -> string "<"
+  device-tree : device-tree-tag : "EmbeddedDeviceTrees-9747.140.47" -> "...702.1"
+  device-tree : time-stamp       : "Sun Jul 20 17:38:53 PDT 2025" -> "Mon Apr 13 20:30:05 PDT 2026"
+```
+
+That is the whole difference.  In particular **unchanged**:
+
+- every GPU/AGX property (`agx-*`, `gpu-*`, `iommu-*`, the display nodes),
+- every `MemoryMapReserved-*` region and every `reg` mapping - the physical
+  memory map the exploit's out-of-bounds window depends on is the same on both
+  builds,
+- the `reg`/`ranges` of all 299 nodes, the IOMMU tables, the ASPROP/`apple,`
+  nodes and the reserved-memory carve-outs.
+
+### E24.4 - What E24 does and does not close
+
+**Closes:** the "the break is in the AGX firmware or the device tree" branch of
+the hypothesis.  Between the build the community reports as working (18.7.1)
+and the target (18.7.8) the GPU firmware's *code* is byte-identical, the AOP
+firmware's code is byte-identical, and the device tree differs in a baseband
+IMEI character and two build stamps.  A mitigation or a behaviour change in
+those artefacts is ruled out.
+
+**Does not close:** the device-level premises that live inside the kernelcache
+but depend on the *runtime* physical heap:
+
+1. the physical-OOB acquisition - the IOSurface page has to come back to the
+   kernel heap while the copy is in flight, with the same layout as on
+   18.7.1;
+2. the oracle - why the process name sits next to the `inpcb` in kernel memory.
+
+Both are properties of the running kernel, not of the files, and they can only
+be settled by the device run (B0).  What E24 does is shrink the search space:
+of the four places the break could hide (kernelcache, AGX firmware, AOP
+firmware, device tree), three are now *provably* unchanged between the working
+and the target build, so only the kernelcache and the runtime physical heap
+remain - and the kernelcache was already swept TU by TU in E17.
+
+### E24.5 - Tooling added in this round
+
+| file | what it is |
+| --- | --- |
+| `tools/devicetree_diff.py` | structural diff of two device trees; parses Apple's container format *and* FDT; aligns nodes by name and compares property by property |
+
 ## Not done (explicitly)
 
 - No exploit has been run, on device or otherwise.  The chain has been run
