@@ -84,6 +84,20 @@ Three things were done:
    `struct icmp6_filter` is 32 bytes of integers.  **The socket-corruption
    primitive is PAC-safe on 18.7.8**; the traps only restrict the *later*
    arbitrary-krw target choice.
+8. **The 18.7.2 change was named and pinned to a release** (E22): the two new
+   `vm_map->pmap` reads are in `vm_fault_validate_cs()`
+   (`osfmk/vm/vm_fault.c:3201-3202`), which reads `current_task()->map->pmap`
+   and `current_thread()->map->pmap` - two *different* maps, which is why the
+   binary reads the map out of a stack slot.  `tools/pmap_auth_sites.py`
+   counts the reads per function per build: the page-fault function reads
+   `vm_map->pmap` **3** times on 18.7.1, **5** times on 18.7.2 and **5**
+   times on 18.7.8 - instruction-for-instruction identical in the last two.
+   So the hardening landed exactly where the community reports the A12 break.
+   It is a **corruption detector on the fault path**, not a protection of the
+   primitive: it cannot fire for a legitimate map (the kernel re-signs the
+   field on every assignment), but a kernel write landing on `vm_map->pmap`
+   (`0x40`) of the faulting process's map is fatal at that process's next
+   page fault - silently corrupted on 18.7.1, a panic from 18.7.2 on.
 
 **A correction to the premise (E18.5).**  Upstream's `momentarius` PPL bypass
 already covers 18.7.8 (range `15.0-26.0.1`, devices A12/A13).  Upstream says
@@ -92,13 +106,16 @@ requires a **kernel** exploit (`DOEnvironmentManager.m:778-792`).  So the PPL
 stage is covered; the open problem is exactly the kernel stage, and it has to
 survive - or avoid - the 18.7.2 VM change.
 
-**Where the breakage has to be, after E19/E20.**  Inside the kernelcache, every
-decision on the exploit's paths is unchanged between 18.7.1 and 18.7.8 except
-the two new PAC traps in `vm_fault.c`.  E20 executed those traps and named
-what they guard: the `vm_map->pmap` pointer of the map the fault happens on.
-If the A12 DarkSword break is in the kernel, it is there; if it is not in the
-kernel, it is in the AGX GPU firmware or the device tree, which are outside
-the kernelcache and change in nearly every release.
+**Where the breakage has to be, after E19/E20/E22.**  Inside the kernelcache,
+every decision on the exploit's paths is unchanged between 18.7.1 and 18.7.8
+except the two new PAC traps in `vm_fault.c`.  E20 executed those traps and
+named what they guard: the `vm_map->pmap` pointer of the map the fault
+happens on; E22 attributed them to `vm_fault_validate_cs()` and pinned them
+to 18.7.2.  They are corruption detectors, so they can only explain an A12
+DarkSword break if the technique's flow writes that field.  If the break is in
+the kernel, it is there; if it is not in the kernel, it is in the AGX GPU
+firmware or the device tree, which are outside the kernelcache and change in
+nearly every release.
 
 **This does not prove the exploit works on 22H352** - what is left is
 *outside* the kernelcache: the AGX GPU firmware's physical heap behaviour, the
@@ -107,7 +124,7 @@ is not in the kernel primitive at all. 18.7.8 also ships the **same** kernel as
 18.7.7 (`xnu-11417.140.69.706.9~1`), so staying on 18.7.8 buys no kernel-side
 advantage over the window the community reports as broken. Device-level
 viability stays UNCONFIRMED until built and run on a device you own. See
-`research/experiment-log.md` (E11-E21).
+`research/experiment-log.md` (E11-E22).
 
 ## What is here
 
@@ -156,6 +173,7 @@ viability stays UNCONFIRMED until built and run on a device you own. See
 | `tools/ptrauth_discriminator.py` | Reproduces clang's `ptrauth_string_discriminator`; names XNU's signed-pointer types |
 | `tools/pac_field_census.py` | Kernel-wide census of PAC-protected fields (discriminator, offset, count) + per-build diff |
 | `tools/pac_trap_sim.py` | Executes the kernel's real PAC-check bytes; shows `brk #0xc472` vs continue |
+| `tools/pmap_auth_sites.py` | The authenticated reads of one signed field, per function, diffed per build (pins a hardening to a release) |
 | `.github/workflows/build-ipa.yml` | CI: builds `Dopamine.ipa` (macOS runner) |
 | `tests/` | Unit tests for the tools |
 

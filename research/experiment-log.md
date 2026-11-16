@@ -1282,6 +1282,129 @@ post-exploitation stage, not a defect in the exploit's core.
 - The census is read-side.  A write-side protection that never authenticates
   (e.g. a shadow copy or a periodic scrub) would not show up in it.
 
+## E22 - The 18.7.2 change, named and pinned: two extra authenticated reads of `vm_map->pmap` in `vm_fault_validate_cs()`
+
+### E22.1 - Tooling added in this round
+
+`tools/pmap_auth_sites.py` - the authenticated reads of **one** signed field,
+grouped by the function that performs them, diffable per build:
+
+```
+python tools/pmap_auth_sites.py --kernel kc_1871.decompressed --label 18.7.1 \
+       --kernel kc_22H124.decompressed --label 18.7.2 --diff --min-sites 3
+```
+
+It re-uses the discriminator machinery of `ptrauth_discriminator.py`, so it
+works for any `XNU_PTRAUTH_SIGNED_PTR` type, not only `_vm_map.pmap`.
+
+### E22.2 - The source of the two new checks
+
+The local XNU clone is the **18.7.8** kernel version (`xnu-11417.140.69` =
+`11417.140.69.706.9~1`).  In it, the only place on the fault path that reads
+the pmap of *two different* maps is `vm_fault_validate_cs()`,
+`osfmk/vm/vm_fault.c:3201-3202`:
+
+```c
+map_is_switched = ((pmap != vm_map_pmap(current_task()->map)) &&
+    (pmap == vm_map_pmap(current_thread()->map)));
+```
+
+`vm_map_pmap(map)` is `((map)->pmap)` (`osfmk/vm/vm_map_xnu.h:652`) and
+`pmap` is declared
+
+```c
+pmap_t  XNU_PTRAUTH_SIGNED_PTR("_vm_map.pmap") pmap;   /* vm_map_xnu.h:383 */
+```
+
+so **every** read of that field is an authenticated read, and the compiler
+emits XNU's `brk #0xc472` (`BRK_AUTDA_FAILURE`) when the authentication
+fails.  Two *different* maps is exactly why the two new sites in the binary
+read the map out of a stack slot (`x8` / `x28`) instead of doing a direct
+`[base, #0x40]` load: the map is a local variable by then.
+
+The generated code, from the 18.7.8 kernelcache:
+
+```
+ldr   x16, [x28, #0x40]        ; map->pmap
+cbz   x16, ok                  ; NULL: nothing to check
+add   x8, x28, #0x40           ; the field's own address
+mov   x17, x8
+movk  x17, #0x250c, lsl #48    ; discriminator of "_vm_map.pmap"
+autda x16, x17                 ; authenticate
+mov   x17, x16
+xpacd x17                      ; strip the PAC
+cmp   x16, x17
+b.eq  ok
+brk  #0xc472                   ; BRK_AUTDA_FAILURE -> panic
+```
+
+### E22.3 - The change landed in 18.7.2, exactly
+
+| build | version | the fault function | reads of `_vm_map.pmap` |
+| --- | --- | --- | --- |
+| `kc_1871.decompressed` | 18.7.1 (22H31) | `0xfffffff007f01cf8-0xfffffff007f048d8` | **3** |
+| `kc_22H124.decompressed` | 18.7.2 (22H124) | `0xfffffff007f05dec-0xfffffff007f08ce4` | **5** |
+| `kc_1878_xs.decompressed` | 18.7.8 (22H352) | `0xfffffff007f05e04-0xfffffff007f08d34` | **5** |
+
+Kernel-wide the same three builds hold **187 / 189 / 189** authenticated reads
+of `_vm_map.pmap` (E21 counted the same 187 -> 189).  The two extra sites in
+18.7.2 are `0xfffffff007f06c28` (map in `x8`) and `0xfffffff007f07270`
+(map in `x28`), and they are **instruction-for-instruction identical** to the
+two extra sites in 18.7.8 (`0xfffffff007f06d7c` / `0xfffffff007f0771c`).
+
+So the community's "A12 broke starting with 18.7.2" coincides with a
+*measured* kernel change, and this change is the only VM-side behavioural
+difference found between 18.7.1 and 18.7.8 (E19.4, E21.3).
+
+### E22.4 - What the two new checks do, and when they can fire
+
+They are **read-side** checks: they do not stop a write, they make the *next
+read* of the field fatal.  The read happens on the page-fault path, in
+`vm_fault_validate_cs()`, which every fault that reaches code-signing
+validation goes through.  Consequences:
+
+- The two checks cover `current_task()->map->pmap` and
+  `current_thread()->map->pmap` - the maps of the process that is faulting.
+- A kernel write that corrupts the faulting process's `map->pmap` is therefore
+  fatal at the **next page fault of that process**, not at some arbitrary
+  later moment.  Before 18.7.2 the same write produced a silently corrupted
+  pmap (the classic primitive behaviour).
+- For a legitimate map the field always authenticates: the kernel signs it on
+  every assignment (`vm_map.c:1713` `result->pmap = pmap;`, `:1621`
+  `((vm_map_t)new_addr)->pmap = kernel_pmap;`, `:3549` the nested-pmap
+  creation) and re-signs it after the early-boot relocation
+  (`vm_map_relocate_early_elem`).  **The check cannot fire on its own.**
+
+### E22.5 - What this means for the port
+
+- **The primitive is unaffected.**  OurSword's three writes never touch
+  `vm_map->pmap` (E21.4): they land on `inpcb.inp6_icmp6filt` (`0x148`),
+  `inp6_cksum`/`inp6_hops` (`0x150`) and `socket.so_usecount`.  The two new
+  checks are on a field the primitive does not write.
+- **The escalation stage is constrained.**  If the post-exploitation kernel
+  write lands on `vm_map->pmap` (`0x40`) of the current process's map, the
+  next page fault panics.  That is a restriction on the *choice of target*
+  after the primitive, not a defect in the primitive.
+- **The kernel-side candidate list is now empty.**  The PAC surface of 18.7.8
+  is identical to 18.7.1's (E21.3), and the VM fault path differs by exactly
+  these two reads (E19.4, E22.3).  Both of them are *corruption detectors*:
+  they cannot explain a DarkSword failure that happens **without** the
+  exploit writing `map->pmap`.  So the 18.7.2 A12 break is either
+  (a) a corruption of `map->pmap` somewhere in the technique's flow - which
+  would have been silent on 18.7.1 and fatal on 18.7.2 - or (b) something
+  outside the kernelcache entirely (AGX GPU firmware / device tree).
+
+### E22.6 - What E22 does not prove
+
+- The check compares the authenticated value with its own PAC stripped, so it
+  verifies the **signature**, not the pointer's identity: it detects a
+  corrupted field, not a stale-but-correctly-signed pmap.
+- The source attribution is to the public XNU tag `xnu-11417.140.69`; Apple's
+  shipping build carries additional changes.  What matters for the port is
+  that the *instruction sequences* of 18.7.2 and 18.7.8 are identical, and
+  that is measured.
+- No exploit was executed and nothing was tested on hardware.
+
 ## Not done (explicitly)
 
 - No exploit has been run, on device or otherwise.

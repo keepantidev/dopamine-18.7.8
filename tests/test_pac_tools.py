@@ -10,6 +10,7 @@ sys.path.insert(0, str(TOOLS))
 import capstone  # noqa: E402
 import pac_auth_census as pac  # noqa: E402
 import pac_field_census as pfc  # noqa: E402
+import pmap_auth_sites as pmas  # noqa: E402
 import ptrauth_discriminator as ptd  # noqa: E402
 
 
@@ -129,6 +130,31 @@ class TestAuthCensus(unittest.TestCase):
         base, off = pac._mem_operand(insns[0])
         self.assertEqual(base, "x19")
         self.assertEqual(off, 0x40)
+
+
+class TestPmapAuthSites(unittest.TestCase):
+    """The per-function read counter that pins a hardening to a release."""
+
+    # The 18.7.8 site at 0xfffffff007f061cc, byte for byte:
+    #   ldr   x16, [x19, #0x40]
+    #   add   x8, x19, #0x40
+    #   mov   x17, x8
+    #   movk  x17, #0x250c, lsl #48
+    #   autda x16, x17
+    XNU_SITE = [0xF9402270, 0x91010268, 0xAA0803F1, 0xF2E4A191, 0xDAC11A30]
+
+    def test_site_is_found_with_its_field(self):
+        sites = pmas.sites_in_insns(disasm(self.XNU_SITE), 0x250C)
+        self.assertEqual(len(sites), 1)
+        self.assertEqual(sites[0]["offset"], 0x40)
+        self.assertEqual(sites[0]["base"], "x19")
+        self.assertEqual(sites[0]["auth"], "autda")
+
+    def test_other_discriminator_is_ignored(self):
+        self.assertEqual(pmas.sites_in_insns(disasm(self.XNU_SITE), 0x5EF8), [])
+
+    def test_field_type_maps_to_its_discriminator(self):
+        self.assertEqual(ptd.string_discriminator("_vm_map.pmap"), 0x250C)
 
 
 if __name__ == "__main__":

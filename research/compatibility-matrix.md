@@ -165,6 +165,30 @@ So the socket-corruption primitive is **PAC-safe on 18.7.8**.  The PAC traps
 constrain only the later arbitrary-krw stage: a raw write into any of the
 187 authenticated offsets poisons the next read of that field.
 
+### The one VM-side change, pinned to 18.7.2 (E22)
+
+E22 attributed the two extra `vm_map->pmap` reads that E19/E21 had measured
+and pinned them to a release, with `tools/pmap_auth_sites.py`:
+
+| build | version | reads of `_vm_map.pmap` in the page-fault function | kernel-wide |
+| --- | --- | --- | --- |
+| `kc_1871` | 18.7.1 (22H31) | **3** | 187 |
+| `kc_22H124` | 18.7.2 (22H124) | **5** | 189 |
+| `kc_1878_xs` | 18.7.8 (22H352) | **5** | 189 |
+
+The two extra reads are `vm_fault_validate_cs()`'s
+`current_task()->map->pmap` and `current_thread()->map->pmap`
+(`osfmk/vm/vm_fault.c:3201-3202`), instruction-for-instruction identical in
+18.7.2 and 18.7.8.  They are **corruption detectors on the fault path**: they
+cannot fire for a legitimate map (the kernel re-signs the field on every
+assignment), but a kernel write that lands on `vm_map->pmap` (`0x40`) of the
+faulting process's map is fatal at that process's next page fault - silently
+corrupted on 18.7.1, a panic from 18.7.2 on.
+
+That is a restriction on the **escalation** stage, not on the primitive
+(whose writes never touch that field), and it is the only VM-side behavioural
+difference measured between 18.7.1 and 18.7.8.
+
 ## Target: iPhone XS (A12, arm64e), iOS 18.7.8 (22H352)
 
 | Type | Available? | Selected |

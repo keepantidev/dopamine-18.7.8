@@ -344,9 +344,13 @@ bytes and named the fields they guard: `vm_map->pmap` (offset `0x40`,
 discriminator `0x250c`) and `task->map` (offset `0x28`, discriminator `0x5ef8`),
 both computed with clang's own `ptrauth_string_discriminator`.  A kernel write
 that lands on either field turns the next read of it into `brk #0xc472` (or a
-poisoned-pointer data abort) - a kernel panic.  What remains unverified is the
-physical-OOB acquisition half, the GPU-resident patchfinder, and any actual
-execution on hardware.
+poisoned-pointer data abort) - a kernel panic.  E21 closed the question for
+the primitive itself (OurSword's writes land on unprotected fields), and E22
+pinned the one VM-side change to a release: the page-fault path reads
+`vm_map->pmap` 3 times on 18.7.1 and 5 times from 18.7.2 on
+(`vm_fault_validate_cs()`, `vm_fault.c:3201-3202`).  What remains unverified
+is the physical-OOB acquisition half, the GPU-resident patchfinder, and any
+actual execution on hardware.
 
 ## B6 - Can OurSword's write land on a PAC-protected field?
 
@@ -385,8 +389,41 @@ only restrict the *later* arbitrary-krw stage: writing a raw value into any
 of the 187 authenticated offsets is a panic generator, and `vm_map->pmap`
 (`0x40`) and `task->map` (`0x28`) are the two the VM path walks.
 
+E22 then pinned the one VM-side behavioural change to a release: 18.7.1 reads
+`vm_map->pmap` **3** times inside the page-fault function, 18.7.2 reads it
+**5** times, 18.7.8 reads it **5** times - the same instructions.  The two
+extra reads are `vm_fault_validate_cs()`'s `current_task()->map->pmap` and
+`current_thread()->map->pmap` (`osfmk/vm/vm_fault.c:3201-3202`), i.e. a
+corruption detector on the fault path, not a protection of the primitive.
+
 What remains unverified is the physical-OOB acquisition half, the
 GPU-resident patchfinder, and any actual execution on hardware.
+
+## B7 - The escalation stage may not write `vm_map->pmap` on 18.7.2+
+
+Severity: **medium** (offline, actionable, and it changes what the exploit may
+do after the primitive).
+
+Since 18.7.2 the page-fault path authenticates the pmap pointer of the
+faulting process's own map (`vm_fault_validate_cs()`, `vm_fault.c:3201-3202`).
+A kernel write that lands on `vm_map->pmap` (`0x40`) of the current map is
+therefore fatal at the **next page fault of that process** - on 18.7.1 the
+same write was silent.
+
+Consequences for the port:
+
+- The DarkSword flow must not redirect the current map's pmap (a classic
+  "point the map at the kernel pmap" step would now panic instead of working).
+- `task->map` (`0x28`, discriminator `0x5ef8`) is the second field on the same
+  path and must be treated the same way.
+- If the technique does need such a write, it has to *re-sign* the field
+  (`ptrauth.sign` with the key of `ptrauth_key_process_independent_data` and
+  the modifier `0x250c | address-of-field`), which is not available from
+  userland - so the step has to be replaced, not patched.
+
+The device run (next action 1) is what tells us which half actually fails;
+if the failure is a panic on the fault path, this blocker is the one that
+bit.
 
 ## Recommended next actions
 
