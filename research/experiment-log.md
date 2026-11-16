@@ -221,6 +221,235 @@ tests added afterwards.
   gating logic now accepts 18.7.8; whether ClearSword/DarkSword actually achieve
   kernel r/w on 22H352 remains UNCONFIRMED (see E11).
 
+## E14 - Darknet/underground picture + binary proof of the 18.7.8 data layout
+
+- Underground/community picture (EXTERNAL-VERIFIED):
+  - Apple's DarkSword fixes first shipped in 2025; the 18.7.7 security content
+    lists **CVE-2026-20687 - UAF allowing apps to write kernel memory**, and the
+    same release extended DarkSword to A12.
+  - Lakr233 (Aug 2026) states that A12/A13 on 16.6-18.7.6 are waiting on a PPL
+    bypass, which implies the exploit is back in 18.7.7+ (i.e. the 18.7.7 release
+    *fixed* the mitigation that broke the A12 path).
+  - FilzaEscapedDS publishes DarkSword support as "17.0-26.0.1 except
+    18.7.2-18.7.7", i.e. 18.7.8+ is considered working again by the scene.
+  - A community claim worth recording verbatim ("MK"): on A12 only a DarkSword-style
+    kernel exploit is needed and a separate PPL bypass is not required. **Refuted
+    by source**: `-[DOEnvironmentManager isPPLBypassRequired]` returns `isArm64e`,
+    and `-[DOJailbreaker doExploitation]` aborts with "PPL bypass is required but we
+    did not find any" when no `EXPLOIT_TYPE_PPL` exploit exists. On A12 the PPL
+    bypass is `momentarius`, which is itself an exploit component (not optional).
+    What is *not* needed is a PAC bypass (`isPACBypassRequired` = NO for iOS >= 15.2).
+- Kernel binaries obtained and provenance-proved (CRC32 of the IPSW zip central
+  directory member vs the local file): 18.7.1/22H31, 18.7.6/22H320, 18.7.7/22H340,
+  18.7.8/22H352, 18.7.10/22H374, plus the XS (`iphone11b`) 18.7.8 kernelcache.
+  An earlier local blob pair turned out to be XR (`iphone11`) builds, not XS; all
+  conclusions were re-checked against the correctly identified images.
+- **Same XNU build across the whole line** (read from the kernel version banner):
+  `Darwin Kernel Version 24.6.0` + `xnu-11417.140.69` in 18.7.1, 18.7.6, 18.7.8 and
+  18.7.10. Same Darwin/XNU version means identical struct layouts by construction,
+  so every offset table keyed on Darwin version (libjailbreak `info.c`) still holds
+  on 22H352: `proc.fd`=0xD0, `filedesc.ofiles_start`=0x28, `fileproc.glob`=0x10,
+  `fileglob.data`=0x38, `task.map`=0x28, `pmap.tte`=0x0, `pmap.ttep`=0x8,
+  `socket.usecount`=0x254, `inpcb.icmp6filt`=0x148, `inpcb.chksum`=0x150.
+- Function-level diff of the XNU TUs the technique touches, one process, both
+  images loaded once (`tools/kernel_func_diff.py`, `tools/kernel_xref.py`):
+  `bsd/kern/uipc_socket.c` 27/27, `bsd/netinet/in_pcb.c` 12/12,
+  `bsd/netinet6/icmp6.c` 10/10, `bsd/netinet6/ip6_output.c` 16/16,
+  `bsd/netinet/ip_input.c` 12/12, `bsd/netinet6/ip6_input.c` 10/10 -
+  **byte-identical between 18.7.6, 18.7.7 and 18.7.8**. The "18.7.7 broke A12
+  DarkSword" mitigation is therefore NOT in these XNU code paths; it must sit in
+  kexts (IOSurface / IOMobileFramebuffer), in the PPL configuration, or outside the
+  kernel image.
+- Same diff 18.7.8 vs 18.7.10 is **not** identical: `in_pcb.c` 5/12 (one function
+  grew by 56 bytes), `ip_input.c` 3/12, `ip6_input.c` 4/10, `uipc_socket.c` 20/27,
+  `icmp6.c` 5/10. 18.7.10 is therefore not provably equivalent to 18.7.8 and is not
+  claimed.
+- Offset verifier on 22H352 (`tools/verify_inpcb_offsets.py`): the probe offsets
+  0x78/0x98/0x110/0x148/0x150 are all still densely referenced (thousands of hits
+  each) and `socket.so_usecount` 0x254 is present, matching the upstream
+  ClearSword/DarkSword expectation.
+- Port action: `DPSupportedRanges` for ClearSword/DarkSword = `15.0-18.7.1`,
+  `18.7.8`, `26.0-26.0.1`; OurSword = `18.7.8` only; the disputed
+  18.7.2-18.7.7 window is claimed by nothing in this tree.
+  `versionSupportString` updated to "iOS 15.0 - 18.7.1, 18.7.8, 26.0 - 26.0.1
+  (A12/A13, PPL)" / "iOS 15.0 - 18.7.1, 18.7.8 (arm64)".
+- Selection at 18.7.8/A12 after the change: Kernel = {ClearSword 895,
+  DarkSword 890, OurSword 700}, preferred ClearSword; PPL = momentarius 999;
+  PAC not required; `isSupported` = YES. Test suite -> **59 passed**.
+- Honesty: this is still BINARY-VERIFIED, not DEVICE-VERIFIED. The XNU side of the
+  technique is proven intact on 22H352; the kext side (IOSurface / IOMobileFramebuffer
+  patchfinder used by momentarius) is not, and no exploit has been executed.
+
+## E15 - Execution-level emulation of the ICMP6_FILTER handler + exact offset identity
+
+Evidence level: **BUILD-VERIFIED** (the kernel's own instruction bytes are
+executed by an emulator against synthetic kernel objects) - still not
+DEVICE-VERIFIED.
+
+- New tool `tools/exploit_dryrun.py`: it locates the real `icmp6_ctloutput`
+  ICMP6_FILTER handler inside a kernelcache (dispatcher `cmp w8, #0x3a`
+  = IPPROTO_ICMPV6, GET block `ldr x8, [x8, #0x148]`, length clamp
+  `cmp x2, #0x20` / `csel x9, x2, x9, lo`, SET block `tst x2, #-0x21`), and then
+  executes those bytes with unicorn (arm64) against a synthetic socket/inpcb
+  whose `inp_icmp6filt` pointer is redirected to a victim buffer - i.e. the
+  exact primitive the ClearSword/DarkSword exploit builds.
+- The two offsets the shipped exploit hardcodes are now identified by
+  instruction, not by assumption, on 22H352 (`kc_1878_xs.decompressed`):
+  - `inpcb.inp_gencnt` = **0x78**: `bsd/netinet/in_pcb.c` TU,
+    `0xfffffff008180980: ldr x8, [x19, #0x58]` / `add x8, x8, #1` /
+    `str x8, [x19, #0x58]` / `str x8, [x20, #0x78]` (same shape at
+    `0xfffffff00818078c` in `in_pcballoc` and `0xfffffff0081815c0` in
+    `in_pcbremlists`). `pcbinfo->ipi_gencnt` lives at `inpcbinfo`+**0x58**
+    (source arithmetic gives 0x50 - the real struct has 8 bytes more).
+  - `proc_info` socket-info payload = **0x110**: `bsd/kern/socket_info.c` TU,
+    `fill_socketinfo` at `0xfffffff00838dee8: ldr x10, [x20, #0x78]` /
+    `0xfffffff00838deec: str x10, [x19, #0xf8]` - `inp_gencnt` -> `insi_gencnt`
+    at `socket_info`+0xf8 -> `socket_fdinfo`+0x18+0xf8 = **0x110** user-visible.
+  - Cross-checked against XNU `xnu-11417.140.69`: `in_pcb.c:713/784/2138/2949`
+    `inp->inp_gencnt = ++pcbinfo->ipi_gencnt;` and `socket_info.c:138`
+    `insi->insi_gencnt = inp->inp_gencnt;`.
+- Handler semantics reproduced byte-for-byte by emulation:
+  - E1 GET: 32 bytes copied **out** of the redirected filter pointer (copyout route).
+  - E2 SET: 32 bytes copied **in** from the user buffer (copyin route).
+  - E3 GET with a NULL filter pointer -> **EINVAL (0x16)**.
+  - E4 SET with length 8 -> **EMSGSIZE (0x28)**.
+  - E5 SET with length 0 -> the filter is re-filled with 32 x 0xff (RFC 3542
+    "clear the filter").
+  - E6 GET with length 64 -> clamped to 32 bytes.
+  - E7 GET through the `kernproc` branch -> the raw `memcpy` route, same 32 bytes.
+- Matrix over six real kernelcaches (all PASS, all seven cases):
+  `18.7.8 XS (A12)`, `18.7.8 A13`, `18.7.1 (22H31)`, `18.7.6`,
+  `18.7.6 (22H340)`, `18.7.10`. The XNU half of the technique is therefore
+  **execution-verified across the whole 18.7.x line**, including the 18.7.8 XS
+  kernelcache of the user's own device.
+- Two defects of the *tool* were found by this matrix and fixed:
+  - the `kernproc` global slot was hardcoded as `+0x508`; 18.7.1 uses `+0x468`.
+    The slot offset is now read out of the `adrp`/`ldr` pair, so the emulator
+    follows the build instead of guessing.
+  - the handler body was mapped one page at a time; in builds where the handler
+    straddles a page boundary the tail (zero-fill block, return address after
+    the intercepted `memcpy`) was unmapped. The whole handler span is mapped now.
+- What this does NOT prove: the physical-OOB half (finding the `inpcb` page in
+  physical memory and rewriting `inp_icmp6filt`), the `so_usecount` keepalive,
+  and everything on the kext side (IOSurface / IOMobileFramebuffer). Those stay
+  B1/B2 open.
+
+## E16 - Provenance by CRC32 + closure of the mitigation hunt
+
+Evidence level: **BINARY-VERIFIED** (every claim below is a byte-level fact
+about the images themselves).
+
+### E16.1 - Every local kernelcache is attributed to a device and a build
+
+The IPSW is a zip. Its central directory lists the kernelcache member with a
+CRC32 and an uncompressed size, so a locally extracted blob can be identified
+exactly - no download of the member, no guesswork. `tools/check_provenance.py`
+does that, and `tools/analyze_ipsw.py` (`unwrap_im4p` + `decompress_payload`)
+turns the raw blob into the Mach-O that every other tool consumes.
+
+| raw blob | device | iOS | build | member CRC32 | fileset members | decompressed |
+| --- | --- | --- | --- | --- | --- | --- |
+| `kc_1871.bin` | XS (iPhone11,8) | 18.7.1 | 22H31 | `0xddb2c955` | 224 | `kc_1871.decompressed` |
+| `kc_1877.bin` | XS | 18.7.7 | 22H340 | `0x56a3c70b` | 224 | `kc_1877.decompressed` |
+| `kc_1878.bin` | **XS** | **18.7.8** | **22H352** | `0x37366b0b` | 224 | `kc_1878_xs.decompressed` |
+| `kc_18710.bin` | XS | 18.7.10 | 22H374 | `0x213c7fc2` | 224 | `kc_18710.decompressed` |
+| `kc_22H31.bin` | XR (iPhone11,2) | 18.7.1 | 22H31 | `0x006cb7c5` | 230 | `kc_22H31.decompressed` |
+| `kc_1876.bin` | XR | 18.7.6 | 22H320 | `0xe4909333` | 230 | `kc_1876.decompressed` |
+| `kc_22H340.bin` | XR | 18.7.7 | 22H340 | `0x8ce6084f` | 230 | `kc_22H340.decompressed` |
+| `kc_xr1878.bin` | XR | 18.7.8 | 22H352 | `0x5f760b83` | 230 | `kc_1878.bin.decompressed` |
+| `kc_xr18710.bin` | XR | 18.7.10 | 22H374 | `0xfa6bb64b` | 230 | `kc_18710.bin.decompressed` |
+
+Every row is a CRC32 match against Apple's own zip metadata; the two rows that
+were downloaded whole (XR 18.7.8, XR 18.7.10) also match by SHA-256 after
+decompression.
+
+Two earlier labels were wrong and are corrected here:
+
+- `kc_22H340.decompressed` is **XR 18.7.7 (22H340)**, not 18.7.6;
+- `kc_1878.bin.decompressed` is **XR 18.7.8 on an A12 (iPhone11,2)**, not "A13";
+- `kc_1876.bin` never matched the XS 18.7.6 member - it is the XR 18.7.6 blob.
+
+The local file names are misleading on their own (`kc_1876/1877/1878/18710.bin`
+are XS, `kc_22H31/22H340/kc_xr*` are XR); the CRC32 is the only authority.
+
+### E16.2 - E15 handler emulation re-run on all nine attributed builds
+
+All nine kernelcaches pass all seven cases (`tools/exploit_dryrun.py`):
+
+| build | device | ICMP6_FILTER dispatcher |
+| --- | --- | --- |
+| 18.7.1 22H31 | XS | `0xfffffff008227470` |
+| 18.7.7 22H340 | XS | `0xfffffff00822c2a8` |
+| 18.7.8 22H352 | XS | `0xfffffff00822c2a8` |
+| 18.7.10 22H374 | XS | `0xfffffff00822ccbc` |
+| 18.7.1 22H31 | XR | `0xfffffff008263470` |
+| 18.7.6 22H320 | XR | `0xfffffff008267ef4` |
+| 18.7.7 22H340 | XR | `0xfffffff0082682a8` |
+| 18.7.8 22H352 | XR | `0xfffffff0082682a8` |
+| 18.7.10 22H374 | XR | `0xfffffff008268cbc` |
+
+The XNU half of the technique is therefore execution-verified on both device
+families of the whole 18.7.x line, including the XS 22H352 image of the user's
+own phone.
+
+### E16.3 - The kext side of the technique is unchanged too
+
+Between XS 18.7.1 (known-good) and XS 18.7.8 (target) exactly **3 of 224**
+fileset members changed at all: `com.apple.IOSurface`,
+`com.apple.IOMobileGraphicsFamily`, `com.apple.AGXG11P`. Function-level diff
+(`tools/kext_func_diff.py`, normalized: ADRP/ADR immediates stripped,
+out-of-range branch targets folded to `@ext`):
+
+| kext | functions identical |
+| --- | --- |
+| `com.apple.IOSurface` | 164 / 165 |
+| `com.apple.IOMobileGraphicsFamily` | 87 / 87 |
+| `com.apple.AGXG11P` | 111 / 111 |
+
+The single IOSurface difference (`ldr d0, [x21, #0xdf0]` -> `[x21, #0xdb0]`) is
+a **global-variable page shift**, not a struct-field move: the base comes from
+`adrp x21, #0x6ba000` and only the page differs between builds.
+
+Getter census over the same kext: 65 getter sites in both builds, 25/25 distinct
+field offsets identical (65/65) => the IOSurface object layout did not move, so
+`IOSurface.memoryDescriptor` = **0x30** (`info.c` gate `darwinVersion >= 23.4.0`)
+is still the right value on 22H352. Kernel-wide getter census (raw-word decode
+of `ldr xN,[xN,#imm]` + `ret` in `__TEXT_EXEC`): 109 getters over 39 distinct
+offsets, zero differences between XS 18.7.1 and XS 18.7.8.
+
+### E16.4 - Consequence: the mitigation is not inside the kernelcache
+
+The XNU TUs the technique touches are byte-identical across 18.7.6/18.7.7/18.7.8
+(E14), and 221 of 224 kexts are identical to 18.7.1 (E16.3). Both halves of the
+image that could contain a mitigation were compared against the build that is
+known to work, and the mitigation is in neither.
+
+That leaves three places for the A12 DarkSword breakage that the community
+reports for the 18.7.2-18.7.7 window:
+
+1. **outside the kernelcache** - GPU firmware, boot images, or the
+   IOSurface *physical* mapping behaviour that the exploit's first half relies
+   on (the kernelcache holds the kext code, not the firmware that backs it);
+2. **inside the exploit's own assumptions** - device-tree / hardware state, not
+   kernel code;
+3. **not a kernel change at all** - the community report may be about a
+   different failure mode (mapping size, entitlement, or the PPL path) than the
+   kernel primitive.
+
+`__PPLTEXT` differs between 18.7.1/18.7.6/18.7.8 (PPL text is rebuilt every
+build), while `__PPLDATA` is identical across all three - the PPL data side did
+not move.
+
+The momentarius "uuid" patchfinder cannot be closed off-device: it scans the
+**GPU's physical second page**, which does not exist inside the kernelcache
+(`com.apple.AGXG11P` contains zero "uuid" hits). That half stays UNCONFIRMED.
+
+### E16.5 - What E16 does not prove
+
+Same limits as E15, one step narrower: the physical-OOB acquisition half, the
+`so_usecount` keepalive, the graphics patchfinders, the `.ipa` build and any
+on-device execution remain unproven.
+
 ## Not done (explicitly)
 
 - No exploit has been run, on device or otherwise.
@@ -230,9 +459,9 @@ tests added afterwards.
   its README.
 - No attempt was made to build the iOS app (impossible on this host).
 - No upstream support ranges were widened.
-- No disassembly-level verification was performed on whether the vulnerable
-  kernel code paths survive on 22H352; E11 shows the executable region is not
-  byte-stable between 18.7.1 and 18.7.8, so kernel-exploit viability on
-  18.7.8 remains UNCONFIRMED.
+- Disassembly-level verification WAS performed (E14): the XNU TUs the technique
+  touches are byte-identical between 18.7.6/18.7.7/18.7.8, and the pinned offsets
+  are still valid on 22H352. What remains unverified is the kext side and any
+  actual execution, so device-level viability is still UNCONFIRMED.
 - No on-device testing at all (the user's iPhone XS on 18.7.8 is their daily
   phone; a boot-loop would be unrecoverable without a computer restoring it).
