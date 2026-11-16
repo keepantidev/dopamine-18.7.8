@@ -1139,6 +1139,149 @@ The same five scenarios were run on the two **new 18.7.2 sites**
   the primitive's target computation, which is the next step - and it is
   answerable offline, from the primitive's own code.
 
+## E21 - The whole PAC surface of the kernel, and the answer to B6: OurSword's writes cannot land on a protected field
+
+### E21.1 - Tooling added in this round
+
+`tools/pac_auth_census.py`.  E20's census counted only the `brk #0xc472`
+sites, i.e. the places where XNU's `AUTDA_DIVERSIFIED` macro turns an
+authentication failure into a panic.  That is only a *subset* of the
+kernel's authentication surface: the same macro's success path is used all
+over the tree, and the compiler emits plain `autda`/`autdb` for
+`__ptrauth`-qualified struct members whether or not the failure is fatal.
+
+The new tool walks the entire kernel and, for **every**
+`autda`/`autdb`/`autia`/`autib` instruction, reconstructs:
+
+- which register holds the pointer being authenticated,
+- where that pointer was loaded from -> the **field offset** in its struct,
+- how the modifier was built: `movk xN, #disc, lsl #48` (diversified, so the
+  type is recoverable), `mov xN, #salt` (constant), `add xN, xB, #off` (the
+  address of the field itself).
+
+Runtime: 12 s of `capstone` for the 36 MB of `__TEXT_EXEC`, ~3 min for the
+whole census of both kernels.
+
+### E21.2 - The three PAC trap classes, separated
+
+The brk-immediate census of both kernels (`(w & 0xFF00001F) == 0xD4000000`,
+`imm = (w >> 5) & 0xFFFF`):
+
+| immediate | 18.7.1 | 18.7.8 | what it is |
+| --- | --- | --- | --- |
+| `0xc472` | 37 328 | 37 338 | XNU's `AUTDA_DIVERSIFIED` failure trap (`osfmk/arm64/machine_routines_asm.h:132-146`) - a **data pointer in a struct field** |
+| `0xc471` | 18 624 | 18 625 | LLVM's return-address signature check: `autibsp` / `eor x16, x30, x30, lsl #1` / `tbz x16, #0x3e` / `brk` - **no relation to struct fields** |
+| `0xc470` | 2 089 | 2 089 | `AUTIA` with a 16-bit constant salt (`mov x17, #0xd507` / `autia x16, x17` / `xpaci` / `cmp` / `b.eq` / `brk`, then `paciza x16`) - **code pointers / function pointers** |
+
+Other brk classes, unchanged between the two builds: `0x5519` (2 682,
+`__builtin_trap()`), `0xbffd` (2 306), `0x1` (856), `0xbffe` (285),
+`0x5513` (93), `0xbffc` (86), `0x800` (73), `0x0` (34), `0x780` (22).
+
+So only the `0xc472` class is about struct fields, and the `0xc471` /
+`0xc470` classes - which E20's census had missed entirely - add **no**
+field-level protection.  The field census of E20 was therefore sound, but
+incomplete in coverage: it missed the *non-fatal* checks.
+
+### E21.3 - The complete census
+
+| | 18.7.1 | 18.7.8 |
+| --- | --- | --- |
+| auth sites (`autda`/`autdb`/`autia`/`autib`) | 152 791 | 152 810 |
+| `autda` / `autia` / `autib` | 150 743 / 2 046 / 2 | 150 762 / 2 046 / 2 |
+| modifier: diversified / constant / address / unresolved | 149 301 / 1 122 / 5 / 2 363 | 149 319 / 1 122 / 5 / 2 364 |
+| distinct field offsets | 187 | 187 |
+| sites whose loaded pointer could not be traced to a load | 12 369 | 12 376 |
+| discriminators **not** in the 94-entry XNU table (Apple-internal types) | 1 079 (146 243 sites) | 1 079 (146 249 sites) |
+
+Diff of the *offset histogram*, 18.7.1 -> 18.7.8:
+
+| offset | 18.7.1 | 18.7.8 | delta |
+| --- | --- | --- | --- |
+| `0x0` | 138 297 | 138 308 | +11 |
+| `0x28` | 328 | 329 | +1 |
+| `0x38` | 21 | 20 | -1 |
+| `0xd8` | 106 | 107 | +1 |
+
+Every other offset is identical.  The `+11` at `0x0` includes the two
+`vm_map->pmap` accesses that 18.7.2 added inside `vm_fault_internal` (they
+resolve to `0x0` because the pmap comes from a stack-held `vm_map *`, not
+from a `[base, #0x40]` load); the named field counters move as expected:
+`_vm_map.pmap` 187 -> 189, `task.map` 138 -> 143, `fileglob.fg_ops` 251 -> 252,
+`vnode.v_mount` 297 -> 298.
+
+**The PAC surface of 18.7.8 is, field for field, the PAC surface of 18.7.1.**
+The 18.7.2 change is two extra reads of one field, not a new protection
+regime.
+
+### E21.4 - OurSword's kernel writes, one by one
+
+`Application/Dopamine/Exploits/OurSword/OurSword.m` performs exactly three
+kernel writes:
+
+| write | target | type | PAC-protected? |
+| --- | --- | --- | --- |
+| `inpcb + koffsetof(inpcb, icmp6filt)` | `0x148` | `struct icmp6_filter *` - a **plain** pointer | **no** |
+| `inpcb + koffsetof(inpcb, icmp6filt) + 8` | `0x150` | `inp6_cksum` (int) + `inp6_hops` (short) + 2 pad | **no** - not a pointer at all |
+| `socket + koffsetof(socket, usecount)` | - | `int so_usecount` | **no** - a counter |
+
+Five independent pieces of evidence:
+
+1. **The XNU source has no `__ptrauth` in these structs.**
+   `bsd/netinet/in_pcb.h`: `struct icmp6_filter *inp6_icmp6filt;` - a plain
+   pointer.  `bsd/netinet/icmp6.h:619`: `struct icmp6_filter { u_int32_t
+   icmp6_filt[8]; }` - 32 bytes of integers, **not one pointer inside the
+   object the field points to**.  `bsd/sys/socketvar.h:310`: `int
+   so_usecount;`.
+2. **The shipping 18.7.8 kernel consumes the filter without
+   authenticating it.**  `icmp6_ctloutput` at `0xfffffff00822c2a8` loads it
+   with a plain `ldr x8, [x8, #0x148]` (at `0x…c2f4` and `0x…c364`) - no
+   `autda`, no `0xc471` check.
+3. **Whole-kernel offset census.**  Offset `0x150` is authenticated **zero
+   times** in the entire 18.7.8 kernel (and zero times in 18.7.1).  Offset
+   `0x148` is authenticated exactly **2** times - and both sites are in the
+   AOP audio kext (`AOPAudioLPMicInDevice`, `getStatusReport`), i.e. a C++
+   object with a vtable at `0x18`/`0x20`, not the BSD socket stack.
+4. **`icmp6.c` contains zero PAC sites.**  The TU span
+   `0xfffffff008224514-0xfffffff00822e710` (17 functions) holds **0**
+   `autda`/`autia`/`autib` instructions.
+5. **The socket TUs' PAC sites are all about files, not about the pcb.**
+   `in_pcb.c`: 13 sites - `fileproc.fp_glob` (6), `filedesc.fd_ofiles` (2),
+   `fileglob.fg_ops` (2), `proc.p_textvp` (1), 2 unnamed.  `uipc_socket.c`:
+   103 sites - `fileproc.fp_glob` (38), `fileglob.fg_ops` (18), `knote.fp`
+   (15), `filedesc.fd_ofiles` (2), 30 unnamed.  These are the
+   `so_fil`/`so_vnode` file-descriptor paths.  **Not one of them authenticates
+   a field of `struct inpcb` or `struct socket`.**
+
+### E21.5 - The answer to B6
+
+**The socket-corruption primitive itself is PAC-safe on 18.7.8.**  The writes
+the technique *must* perform - redirecting `inp6_icmp6filt` and bumping
+`so_usecount` - land on fields the kernel never authenticates, and the object
+`inp6_icmp6filt` points to contains no pointers at all.
+
+The PAC traps therefore do not constrain the primitive.  They constrain only
+the **choice of target for the later arbitrary 32-byte kernel read/write**:
+writing a raw value into any of the 187 authenticated offsets poisons the
+next access of that field, and the two the VM half of the technique walks -
+`vm_map->pmap` (`0x40`, 21 sites) and `task->map` (`0x28`, 329 sites) - are
+exactly where a panic would come from.  That is a *usage* restriction on the
+post-exploitation stage, not a defect in the exploit's core.
+
+### E21.6 - What E21 does not prove
+
+- 8 % of the auth sites (12 376) could not be traced back to the load that
+  produced the pointer; their field offset is unknown.
+- 1 079 discriminators (146 249 sites, 95 % of the surface) are **not** in the
+  94-entry `XNU_PTRAUTH_SIGNED_PTR` table of the public XNU tag, so their
+  *type name* is unknown.  The single dominant one, `0xcda1`, accounts for
+  137 852 sites and is used as `ldr x16, [x0]` / `mov x17, x0` / `movk x17,
+  #0xcda1, lsl #48` / `autda x16, x17` - i.e. a signed pointer at offset 0 of
+  an internal Apple object, with the modifier being the object's own address.
+  It is not resolvable offline and is not needed for B6.
+- No exploit was executed; nothing was tested on hardware.
+- The census is read-side.  A write-side protection that never authenticates
+  (e.g. a shadow copy or a periodic scrub) would not show up in it.
+
 ## Not done (explicitly)
 
 - No exploit has been run, on device or otherwise.

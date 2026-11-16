@@ -350,41 +350,58 @@ execution on hardware.
 
 ## B6 - Can OurSword's write land on a PAC-protected field?
 
-Severity: **high** (this is the one remaining kernel-side question that can be
-answered offline).
+Severity: **high** -> **RESOLVED in E21** (answer: no).
 
 E20 gave the answer's *shape*: a kernel write that lands in a `__ptrauth`
 field is not a silent corruption, it is a kernel panic at the next read of
-that field.  `tools/pac_field_census.py` enumerates the full reachability list
-- 335 protected field types, 36 823 access sites, each with its discriminator,
-its field offset and its count, diffable per build.
+that field.
 
-What is still missing is the other half: **the primitive's target
-computation** - which kernel address OurSword actually writes to, and whether
-that address can be `vm_map->pmap` (`0x40`) or `task->map` (`0x28`) of some
-live object.  That is answerable offline from the primitive's own code and the
-measured offsets, and it is the next step.
+E21 closed the question by building the kernel's **complete** authentication
+surface (`tools/pac_auth_census.py`): 152 810 authentication sites in 18.7.8
+over 187 distinct field offsets, with the discriminator, the type name (where
+it is one of the 94 known XNU types) and the offset of every one of them.
+The `0xc471` and `0xc470` brk classes, which E20 had missed, turn out to
+guard return addresses and code pointers - no struct field is involved.
+
+OurSword performs three kernel writes:
+
+| write | target | type | PAC-protected? |
+| --- | --- | --- | --- |
+| `inpcb.inp6_icmp6filt` | `0x148` | `struct icmp6_filter *` (plain pointer) | **no** |
+| `inpcb.inp6_cksum` + `inp6_hops` | `0x150` | int + short | **no** (not pointers) |
+| `socket.so_usecount` | - | `int` | **no** (a counter) |
+
+- Offset `0x150` is authenticated **zero** times in the whole kernel.
+- Offset `0x148` is authenticated exactly **2** times, both in the AOP audio
+  kext (`AOPAudioLPMicInDevice`), not the BSD stack.
+- `icmp6.c` (the TU that consumes the filter) contains **zero** PAC sites;
+  the filter is loaded with a plain `ldr x8, [x8, #0x148]` in the shipping
+  `icmp6_ctloutput`.
+- `struct icmp6_filter` is `{ u_int32_t icmp6_filt[8]; }` - the object the
+  field points to holds no pointers at all.
+
+**So the socket-corruption primitive is PAC-safe on 18.7.8.**  The PAC traps
+only restrict the *later* arbitrary-krw stage: writing a raw value into any
+of the 187 authenticated offsets is a panic generator, and `vm_map->pmap`
+(`0x40`) and `task->map` (`0x28`) are the two the VM path walks.
+
+What remains unverified is the physical-OOB acquisition half, the
+GPU-resident patchfinder, and any actual execution on hardware.
 
 ## Recommended next actions
 
-1. **Offline: compute OurSword's write target** (B6) - the last kernel-side
-   question that needs no device.  Take the primitive's target computation,
-   resolve it against the measured 22H352 offsets, and check the resulting
-   address against the PAC-protected list
-   (`tools/pac_field_census.py --kernel ... --top`): is it
-   `vm_map->pmap` (0x40) or `task->map` (0x28), or something unprotected?
-2. **Device run of the diagnostic build** - the only measurement that settles
+1. **Device run of the diagnostic build** - the only measurement that settles
    which half fails (kernel primitive vs PPL vs GPU heap vs entitlement path).
    `artifacts/ci-43893771268/Dopamine.ipa` is built, contains `OurSword`, and
    stops right after root, before any bootstrap write, so it cannot touch the
    writable volume.  Signing it with a personal Apple ID (Sideloadly) and
    installing it is the next action, and it is deferred until the user
    connects the phone.
-3. **Compare the AGX firmware / DeviceTree** between 18.7.1 and 18.7.6 in
+2. **Compare the AGX firmware / DeviceTree** between 18.7.1 and 18.7.6 in
    detail (the manifests differ; the payload can be fetched with
    `tools/ipsw_manifest.py --fetch` and unpacked with `tools/im4p_unpack.py`).
-4. **Run `OurSword` on an owned A12 device** and watch for panics (B0).  The
+3. **Run `OurSword` on an owned A12 device** and watch for panics (B0).  The
    exploit is in the project and in the artifact; it has never been executed.
-5. If a kernel primitive is viable, extend XPF offsets for 22H352.
-6. Only after BUILD/DEVICE verification, consider treating the support data as
+4. If a kernel primitive is viable, extend XPF offsets for 22H352.
+5. Only after BUILD/DEVICE verification, consider treating the support data as
    real.

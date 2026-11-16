@@ -53,6 +53,28 @@ BRK_AUTDA_FAILURE = 0xC472
 BRK_ENC = 0xD4200000 | (BRK_AUTDA_FAILURE << 5)
 
 
+def brk_immediate_census(path: Path) -> Counter:
+    """Every `brk #imm` in the kernel, by immediate.
+
+    The immediate sits in bits 23:5 of the encoding, so the instruction is
+    recognised by `(w & 0xFF00001F) == 0xD4000000` - bits 23:21 must be
+    *kept* by the mask, because they belong to the immediate.
+    """
+    data = path.read_bytes()
+    segs = parse_segments(data)
+    counts: Counter = Counter()
+    for s in code_segments(segs):
+        chunk = data[s["fileoff"]:s["fileoff"] + s["filesize"]]
+        words = array("I")
+        words.frombytes(chunk[:len(chunk) - (len(chunk) % 4)])
+        if sys.byteorder != "little":
+            words.byteswap()
+        for w in words:
+            if (w & 0xFF00001F) == 0xD4000000:
+                counts[(w >> 5) & 0xFFFF] += 1
+    return counts
+
+
 def find_brk_sites(data: bytes, segs: List[dict]) -> List[int]:
     """Virtual addresses of every `brk #0xc472` (AUTDA failure trap)."""
     hits: List[int] = []
@@ -168,12 +190,22 @@ def main(argv: Optional[List[str]] = None) -> int:
                     help="compare the counts of two kernels per protected field")
     ap.add_argument("--json", type=Path, default=None)
     ap.add_argument("--top", type=int, default=40)
+    ap.add_argument("--immediates", action="store_true",
+                    help="census of every `brk #imm`, not just the AUTDA trap")
     args = ap.parse_args(argv)
 
     labels = args.label or [f"k{i}" for i in range(len(args.kernel))]
     if len(labels) != len(args.kernel):
         print("error: --label count must match --kernel count", file=sys.stderr)
         return 1
+
+    if args.immediates:
+        for path, label in zip(args.kernel, labels):
+            counts = brk_immediate_census(path)
+            print(f"[{label}] {sum(counts.values())} brk instructions")
+            for imm, n in counts.most_common():
+                print(f"  brk #{imm:#06x}  {n:>7}")
+        return 0
 
     scans = []
     for path, label in zip(args.kernel, labels):

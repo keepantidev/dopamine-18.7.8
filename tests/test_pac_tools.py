@@ -1,3 +1,4 @@
+import struct
 import sys
 import unittest
 from pathlib import Path
@@ -6,8 +7,17 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 TOOLS = REPO_ROOT / "tools"
 sys.path.insert(0, str(TOOLS))
 
+import capstone  # noqa: E402
+import pac_auth_census as pac  # noqa: E402
 import pac_field_census as pfc  # noqa: E402
 import ptrauth_discriminator as ptd  # noqa: E402
+
+
+def disasm(words, base=0xFFFFFFF008000000):
+    """Disassemble a list of instruction words (real bytes from 18.7.8)."""
+    blob = b"".join(struct.pack("<I", w) for w in words)
+    md = capstone.Cs(capstone.CS_ARCH_ARM64, capstone.CS_MODE_LITTLE_ENDIAN)
+    return list(md.disasm(blob, base))
 
 
 class TestDiscriminator(unittest.TestCase):
@@ -65,6 +75,60 @@ class TestTrapSemantics(unittest.TestCase):
 
     def test_enc_brk_constant(self):
         self.assertEqual(pfc.BRK_ENC, 0xD4200000 | (0xC472 << 5))
+
+    def test_brk_immediate_mask(self):
+        """The immediate lives in bits 23:5, so the mask must keep 23:21."""
+        for imm in (0xC472, 0xC471, 0xC470, 0x5519):
+            w = 0xD4000000 | (imm << 5)
+            self.assertEqual((w & 0xFF00001F), 0xD4000000)
+            self.assertEqual((w >> 5) & 0xFFFF, imm)
+
+
+class TestAuthCensus(unittest.TestCase):
+    """The census must recover the field and the type of a real site."""
+
+    # The XNU AUTDA_DIVERSIFIED shape, byte for byte out of the 18.7.8
+    # kernel at 0xfffffff007f061cc:
+    #   ldr   x16, [x19, #0x40]
+    #   add   x8, x19, #0x40
+    #   mov   x17, x8
+    #   movk  x17, #0x250c, lsl #48
+    #   autda x16, x17
+    XNU_SITE = [0xF9402270, 0x91010268, 0xAA0803F1, 0xF2E4A191, 0xDAC11A30]
+
+    # The code-pointer shape at 0xfffffff007e229f0:
+    #   ldr   x8, [x20, #0x88]
+    #   mov   x16, x8
+    #   mov   x17, #0xd507
+    #   autia x16, x17
+    CODE_SITE = [0xF9404688, 0xAA0803F0, 0xD29AA0F1, 0xDAC11230]
+
+    def test_diversified_site_yields_field_and_discriminator(self):
+        info = pac.analyse_site(disasm(self.XNU_SITE))
+        self.assertEqual(info["kind"], "autda")
+        self.assertEqual(info["field_off"], 0x40)
+        self.assertEqual(info["disc"], 0x250C)
+        self.assertEqual(info["mod_kind"], "diversified")
+
+    def test_constant_salt_site_yields_field_and_salt(self):
+        info = pac.analyse_site(disasm(self.CODE_SITE))
+        self.assertEqual(info["kind"], "autia")
+        self.assertEqual(info["field_off"], 0x88)
+        self.assertEqual(info["salt"], 0xD507)
+        self.assertEqual(info["mod_kind"], "constant")
+        self.assertIsNone(info["disc"])
+
+    def test_load_without_immediate_is_offset_zero(self):
+        insns = disasm([0xF9400270])  # ldr x16, [x19]
+        base, off = pac._mem_operand(insns[0])
+        self.assertEqual(base, "x19")
+        self.assertEqual(off, 0)
+
+    def test_load_with_immediate_keeps_it(self):
+        insns = disasm([0xF9402270])  # ldr x16, [x19, #0x40]
+        base, off = pac._mem_operand(insns[0])
+        self.assertEqual(base, "x19")
+        self.assertEqual(off, 0x40)
 
 
 if __name__ == "__main__":

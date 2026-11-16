@@ -129,6 +129,42 @@ page fault into a kernel panic.  `tools/pac_field_census.py` enumerates all
 335 protected field types and 36 823 access sites with their offsets - the
 reachability list for any write primitive.
 
+### The whole PAC surface, and our exploit's targets, after E21
+
+E21 replaced the brk-based census with a census over **every**
+`autda`/`autdb`/`autia`/`autib` in the kernel (`tools/pac_auth_census.py`),
+because the brk sites are only the *fatal* checks.  The two other PAC trap
+classes - which E20 had missed - turned out to be irrelevant to struct
+fields: `brk #0xc471` (18 625 sites) is LLVM's return-address signature
+check, `brk #0xc470` (2 089 sites) authenticates **code** pointers with a
+16-bit constant salt.
+
+| | 18.7.1 | 18.7.8 |
+| --- | --- | --- |
+| authentication sites | 152 791 | 152 810 |
+| distinct field offsets | 187 | 187 |
+| offset histogram delta | - | `0x0` +11, `0x28` +1, `0x38` -1, `0xd8` +1 |
+
+**The PAC surface of 18.7.8 is field-for-field the PAC surface of 18.7.1.**
+
+OurSword's three kernel writes land nowhere near it:
+
+| write | target | type | PAC-protected? |
+| --- | --- | --- | --- |
+| `inpcb.inp6_icmp6filt` | `0x148` | `struct icmp6_filter *` (plain pointer) | **no** |
+| `inpcb.inp6_cksum` + `inp6_hops` | `0x150` | int + short | **no** (not pointers) |
+| `socket.so_usecount` | - | `int` | **no** (a counter) |
+
+- offset `0x150` is authenticated **0** times in the whole kernel;
+- offset `0x148` is authenticated **2** times, both in the AOP audio kext;
+- `icmp6.c` contains **0** PAC sites - the filter is loaded with a plain
+  `ldr x8, [x8, #0x148]` in the shipping `icmp6_ctloutput`;
+- `struct icmp6_filter` is `{ u_int32_t icmp6_filt[8]; }` - no pointers in it.
+
+So the socket-corruption primitive is **PAC-safe on 18.7.8**.  The PAC traps
+constrain only the later arbitrary-krw stage: a raw write into any of the
+187 authenticated offsets poisons the next read of that field.
+
 ## Target: iPhone XS (A12, arm64e), iOS 18.7.8 (22H352)
 
 | Type | Available? | Selected |

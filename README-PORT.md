@@ -69,6 +69,21 @@ Three things were done:
    pointer, a poisoned-pointer data abort).  `tools/pac_field_census.py`
    enumerates the full reachability list - 335 protected field types, 36 823
    access sites, each with its discriminator and field offset.
+7. **The PAC surface was mapped in full, and our exploit's writes miss it**
+   (E21): a census over **every** `autda`/`autdb`/`autia`/`autib` in the
+   kernel (not just the fatal `brk` sites) gives 152 810 authentication sites
+   over 187 field offsets - and the offset histogram of 18.7.8 is
+   field-for-field the histogram of 18.7.1 (`0x0` +11, `0x28` +1, `0x38` -1,
+   `0xd8` +1, nothing else).  The two other PAC trap classes are irrelevant
+   to struct fields: `brk #0xc471` is LLVM's return-address check, `brk
+   #0xc470` authenticates code pointers.  OurSword's three kernel writes
+   (`inpcb.inp6_icmp6filt` at `0x148`, `inp6_cksum`/`inp6_hops` at `0x150`,
+   `socket.so_usecount`) land on **no** protected field: offset `0x150` is
+   authenticated 0 times in the whole kernel, offset `0x148` exactly 2 times
+   (both in the AOP audio kext), `icmp6.c` contains 0 PAC sites, and
+   `struct icmp6_filter` is 32 bytes of integers.  **The socket-corruption
+   primitive is PAC-safe on 18.7.8**; the traps only restrict the *later*
+   arbitrary-krw target choice.
 
 **A correction to the premise (E18.5).**  Upstream's `momentarius` PPL bypass
 already covers 18.7.8 (range `15.0-26.0.1`, devices A12/A13).  Upstream says
@@ -92,7 +107,7 @@ is not in the kernel primitive at all. 18.7.8 also ships the **same** kernel as
 18.7.7 (`xnu-11417.140.69.706.9~1`), so staying on 18.7.8 buys no kernel-side
 advantage over the window the community reports as broken. Device-level
 viability stays UNCONFIRMED until built and run on a device you own. See
-`research/experiment-log.md` (E11-E20).
+`research/experiment-log.md` (E11-E21).
 
 ## What is here
 
@@ -132,6 +147,10 @@ viability stays UNCONFIRMED until built and run on a device you own. See
 | `tools/diff_classify.py` | Classifies a two-kernelcache diff into structural / positional / behavioural |
 | `tools/check_pbxproj.py` | Verifies the Xcode project registers the exploit targets |
 | `tools/xref_funcs.py` | Reverse string->function lookup: which functions reference a given cstring |
+| `tools/pac_field_census.py` | Field census over the `brk #0xc472` (AUTDA failure) sites |
+| `tools/pac_auth_census.py` | Full PAC-surface census: every `autda`/`autdb`/`autia`/`autib`, its field offset and its type discriminator |
+| `tools/ptrauth_discriminator.py` | clang's `ptrauth_string_discriminator` (SipHash-2-4) + the 94 XNU signed-pointer types |
+| `tools/pac_trap_sim.py` | Executes the kernel's own PAC check bytes in a small arm64 interpreter |
 | `tools/callers.py` | Call graph of a stripped kernelcache, read out of the `bl` encodings |
 | `tools/mnemo_hist.py` | Per-function mnemonic histogram, robust against register renumbering |
 | `tools/ptrauth_discriminator.py` | Reproduces clang's `ptrauth_string_discriminator`; names XNU's signed-pointer types |
