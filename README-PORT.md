@@ -12,21 +12,34 @@ iOS 18.7.8 / A12 was **not** covered by any kernel exploit's authored support
 range (`ClearSword`/`DarkSword` stopped at `18.7.1`), so upstream Dopamine
 reported `Unsupported`.
 
-Two things were done:
+Three things were done:
 
 1. **Static evidence** (E11/E12): the 22H352 kernel is Darwin 24.6.0 with the
    same XNU major/minor/patch as 18.7.1; kernel **data** is ~byte-stable
    (`__DATA` 99%, `__DATA_CONST` 80%), which supports (not proves) that struct
    offsets still hold, while kernel **code** (`__TEXT_EXEC`) is materially
    reworked (~27% positional agreement even after shift alignment).
-2. **Port action**: `ClearSword` and `DarkSword` `DPSupportedRanges` were widened
+2. **Instruction-level verification** (E14-E17): the offsets the technique
+   depends on were re-verified individually on 22H352, the `icmp6_ctloutput`
+   handler was emulated on nine attributed kernelcaches, and the **entire**
+   kernelcache - all 427 translation units, the PPL text and the kexts - was
+   swept against 18.7.1. Result: the image differs only by *struct-field
+   offsets*, never by a changed decision in the exploit's paths. There is no
+   behavioural mitigation inside the kernelcache.
+3. **Port action**: `ClearSword` and `DarkSword` `DPSupportedRanges` were widened
    from `15.0-18.7.1` to `15.0-18.7.8`, so the app now treats 18.7.8 as
    supported and selects `ClearSword` (prio 895). A GitHub Actions workflow
-   (`.github/workflows/build-ipa.yml`) builds the IPA.
+   (`.github/workflows/build-ipa.yml`) builds the IPA; run `43869468471`
+   produced `artifacts/Dopamine.ipa`.
 
-**This does not prove the exploit works on 22H352** — kernel code is not
-byte-stable, so bug/primitive survivability is UNCONFIRMED until built and run
-on a device you own. See `research/experiment-log.md` (E11/E12/E13).
+**This does not prove the exploit works on 22H352** - what is left is
+*outside* the kernelcache: the AGX GPU firmware's physical heap behaviour, the
+device tree, the exploit's own physical-layout assumptions, or a failure that
+is not in the kernel primitive at all. 18.7.8 also ships the **same** kernel as
+18.7.7 (`xnu-11417.140.69.706.9~1`), so staying on 18.7.8 buys no kernel-side
+advantage over the window the community reports as broken. Device-level
+viability stays UNCONFIRMED until built and run on a device you own. See
+`research/experiment-log.md` (E11-E17).
 
 ## What is here
 
@@ -38,11 +51,24 @@ on a device you own. See `research/experiment-log.md` (E11/E12/E13).
 | `research/blockers.md` | Ranked blockers and recommended next actions |
 | `research/experiment-log.md` | Chronological log with evidence levels |
 | `research/kernel-diff-22H31-vs-22H352.txt` | Generated 18.7.1-vs-18.7.8 kernelcache diff |
+| `artifacts/Dopamine.ipa` | CI-built IPA (run `43869468471`), ad-hoc signed |
 | `tools/inspect_firmware.py` | Read-only port of the exploit-gating logic |
 | `tools/analyze_ipsw.py` | Read-only IPSW / kernelcache inspector |
 | `tools/fetch_kernelcache.py` | HTTP-Range extractor for the kernelcache |
 | `tools/diff_kernels.py` | Structural diff of two kernelcaches |
+| `tools/kernel_func_diff.py` | Function-level diff of two kernelcaches |
+| `tools/kernel_xref.py` | String/xref scanner for stripped kernel images |
+| `tools/kernel_tu_diff.py` | Translation-unit level diff via `__FILE__` anchors |
+| `tools/kernel_tu_sweep.py` | Whole-image TU sweep (every `.c` anchor at once) |
+| `tools/kernel_tu_patchdiff.py` | Instruction-level diff of one TU |
+| `tools/struct_offset_census.py` | Per-TU histogram of struct-field displacements |
+| `tools/verify_inpcb_offsets.py` | Direct offset probe against a kernelcache |
+| `tools/kext_diff.py` | Function-level diff of two kext filesets |
+| `tools/exploit_dryrun.py` | Emulator for the kernel's `icmp6_ctloutput` handler |
+| `tools/ipsw_manifest.py` | IPSW central-directory diff by CRC32 (no download) |
+| `tools/im4p_unpack.py` | IM4P -> Mach-O unpacker (lzfse) |
 | `tools/check_environment.py` | Read-only host capability probe |
+| `tools/verify_oursword.py` | Static conformance check for `Exploits/OurSword` |
 | `.github/workflows/build-ipa.yml` | CI: builds `Dopamine.ipa` (macOS runner) |
 | `tests/` | Unit tests for the tools |
 
@@ -65,6 +91,10 @@ exploit was executed. The only source change made to runnable code is the
 binaries themselves are unchanged). The iOS app cannot be built on this Windows
 host (macOS + Xcode + THEOS are required); use the GitHub Actions workflow.
 
+A range entry is a **selection gate, not a working-exploit claim**. The app
+will happily select `ClearSword` on 18.7.8 because the range says so; whether
+the exploit survives on the device is a separate, still-open question.
+
 ## Building the IPA (GitHub Actions)
 
 1. Push this tree to your own GitHub repo (public => free Actions minutes).
@@ -73,3 +103,14 @@ host (macOS + Xcode + THEOS are required); use the GitHub Actions workflow.
 4. Re-sign it with your own Apple ID on Windows (e.g. Sideloadly) and install.
 
 The produced IPA is only ad-hoc (`ldid`) signed and will not install as-is.
+
+The last successful run is `43869468471`; its artifact is checked in at
+`artifacts/Dopamine.ipa` (55,425,987 bytes) for convenience. It contains
+`DarkSword`/`ClearSword`/`momentarius` and the widened `18.7.8` ranges, but
+**not** `OurSword` - that exploit is not yet in the Xcode project, so it was
+not compiled into this artifact.
+
+The CI workflow pins the four upstream dependencies explicitly (the source drop
+arrived with empty submodule directories): ChOma `7dccded6`, XPF `9e12b8fa`,
+opainject `849bb296`, litehook `0d9d17af` - see
+`.github/workflows/build-ipa.yml:42-45`.

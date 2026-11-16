@@ -161,7 +161,7 @@ def verify(oursword_m: Path = OURSWORD_M,
     add("Info.plist DPExploitType == Kernel", plist.get("DPExploitType") == "Kernel")
     add("Info.plist priority == 700", default.get("DPFlavorPriority") == 700)
     devices = set(default.get("DPSupportedDevices", []))
-    add("Info.plist devices == {A12, A13}", devices == {"A12", "A13"}, str(sorted(devices)))
+    add("Info.plist devices == {A12}", devices == {"A12"}, str(sorted(devices)))
     ranges = default.get("DPSupportedRanges", [])
     add("Info.plist single range 18.7.8..18.7.8",
         len(ranges) == 1 and ranges[0].get("Start") == "18.7.8" and ranges[0].get("End") == "18.7.8")

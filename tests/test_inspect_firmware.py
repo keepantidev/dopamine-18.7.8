@@ -77,16 +77,22 @@ class TestOurSword_registration(unittest.TestCase):
         self.assertEqual(e.priority, 700)
         self.assertEqual(e.requirements, ["contiguousMapping"])
 
-    def test_supported_on_a12_and_a13_target(self):
+    def test_supported_on_a12_target_only(self):
+        # The 18.7.x line shipped on A12 (iPhone XS/XR) only; iPhone 11 (A13)
+        # went 18.0 ... 18.6.2 and then straight to 26.0, so no A13 device ever
+        # ran 18.7.8 and the exploit must not claim it.
         self.assertTrue(self._ours(version="18.7.8", build="22H352", cpu="A12").supported)
-        self.assertTrue(self._ours(
+        self.assertFalse(self._ours(
             version="18.7.8", build="22H352", machine="iPhone12,1", cpu="A13"
         ).supported)
 
-    def test_device_gated_to_a12_a13(self):
-        # A14 and A11 must not be silently claimed.
+    def test_device_gated_to_a12(self):
+        # A14, A13 and A11 must not be silently claimed.
         self.assertFalse(self._ours(
             version="18.7.8", build="22H352", machine="iPhone13,2", cpu="A14"
+        ).supported)
+        self.assertFalse(self._ours(
+            version="18.7.8", build="22H352", machine="iPhone12,1", cpu="A13"
         ).supported)
         self.assertFalse(self._ours(
             version="18.7.8", build="22H352", machine="iPhone10,6", cpu="A11"

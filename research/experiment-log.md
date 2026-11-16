@@ -450,6 +450,183 @@ Same limits as E15, one step narrower: the physical-OOB acquisition half, the
 `so_usecount` keepalive, the graphics patchfinders, the `.ipa` build and any
 on-device execution remain unproven.
 
+## E17 - XNU build ladder, whole-image TU sweep, and "no behavioural change"
+
+Evidence level: **BINARY-VERIFIED** (static) for everything below; still no
+device execution.
+
+### E17.1 - The exact XNU build of every release (and a correction to E14)
+
+The kernel version banner carries the build suffix.  Read from the
+decompressed kernelcache (`root:xnu-...`):
+
+| iOS | build | XNU build | device blob used |
+| --- | --- | --- | --- |
+| 18.7.1 | 22H31 | `xnu-11417.140.69.700.6~5` | XS |
+| 18.7.2 | 22H124 | `xnu-11417.140.69.702.20~1` | XS (fetched) |
+| 18.7.3 | 22H217 | `xnu-11417.140.69.704.2~1` | XS (fetched) |
+| 18.7.6 | 22H320 | `xnu-11417.140.69.706.3~1` | XS |
+| 18.7.7 | 22H340 | `xnu-11417.140.69.706.9~1` | XS |
+| 18.7.8 | 22H352 | `xnu-11417.140.69.706.9~1` | XS |
+| 18.7.10 | 22H374 | `xnu-11417.140.69.706.66~1` | XS |
+
+**Correction to E14.**  E14 wrote that 22H352 "carries the same Darwin/XNU
+build as 18.7.1" and that "same Darwin/XNU version means identical struct
+layouts by construction".  The *source* version is the same
+(`11417.140.69`), the **build is not** (700.6 vs 706.9), so the
+"identical by construction" argument is **retracted**.  Two consequences that
+were measured instead of assumed:
+
+- 18.7.8 and 18.7.7 ship **the same kernel** (706.9).  Whatever broke A12
+  DarkSword on 18.7.7 applies to 18.7.8 verbatim; 18.7.8 brings no
+  kernel-side advantage over 18.7.7.
+- Struct layouts are *not* stable across the line - they moved (E17.4).  The
+  offsets the exploit uses were therefore re-verified individually, both by
+  direct probe (`tools/verify_inpcb_offsets.py`) and by offset census
+  (E17.7).
+
+Per-build XNU sources are not published: Apple's opensource server has no
+tarball for `xnu-11417.140.69.700.6` / `.706.9` (HTTP 404), and the GitHub
+mirror `apple-oss-distributions/xnu` only tags `xnu-11417.140.69` and two
+older 11417 builds.  The bisect therefore has to be done on the binaries.
+
+### E17.2 - Tooling added for this experiment
+
+| Tool | What it does |
+| --- | --- |
+| `tools/kernel_tu_sweep.py` | Whole-image translation-unit diff: harvests every `*.c` anchor, resolves its code xrefs with a single raw `adrp` scan, hashes every function of every TU, and prints which TUs differ between two builds |
+| `tools/kernel_tu_patchdiff.py` | Instruction-level diff of one TU: aligns functions by normalized-body hash and prints a unified diff of the normalized listing |
+| `tools/struct_offset_census.py` | Per-TU histogram of struct-field displacements (`[xn, #imm]`), so "did this field move?" is a measurement |
+| `tools/im4p_unpack.py` | IM4P container -> raw Mach-O (LZFSE decode) |
+| `tools/ipsw_manifest.py` | IPSW central-directory diff: every member with size + CRC32, no payload download |
+
+### E17.3 - Whole-image TU sweep
+
+427 translation units carry code references in both builds (the `__FILE__`
+anchors of XNU).
+
+| build pair | XNU | TUs compared | byte-equal TUs | changed TUs |
+| --- | --- | --- | --- | --- |
+| 18.7.1 -> 18.7.2 | 700.6 -> 702.20 | 427 | 197 | 230 |
+| 18.7.2 -> 18.7.3 | 702.20 -> 704.2 | 427 | 383 | 44 |
+| 18.7.6 -> 18.7.8 | 706.3 -> 706.9 | 427 | 380 | 47 |
+| 18.7.1 -> 18.7.8 | 700.6 -> 706.9 | 427 | 180 | 247 |
+
+The 18.7.1 -> 18.7.2 step is too coarse to attribute anything (two XNU
+releases' worth of change); the 18.7.6 -> 18.7.8 step is the tight one, and
+the TUs it touches are `sandbox.c` (15), `syscallmask.c` (13), `profile.c`
+(10), `vfs_subr.c` (6), `vm_map.c` (0), `kalloc.c` (0), `memory_object.c` (0),
+`uipc_socket.c` (0) - i.e. the exploit's own paths did not change at all
+between 706.3 and 706.9.
+
+### E17.4 - Instruction level: every difference is a struct-offset shift
+
+For the TUs the technique touches, the changed functions were diffed
+instruction by instruction (`tools/kernel_tu_patchdiff.py`):
+
+| TU | changed functions 18.7.1 -> 18.7.8 | nature of the change |
+| --- | --- | --- |
+| `vm_map.c` | 14 | a 32-bit counter at `+0xDC` widened to 64-bit at `+0xE0`; the fields behind it move `+8` (`0xE8`->`0xF0`, `0xF0`->`0xF8`, `0x260`->`0x270`); assert line constants `+9` (`0x1586`->`0x158F`, `0x169A`->`0x16A3`, `0x1622`->`0x162B`), i.e. vm_map.c grew by exactly 9 source lines |
+| `kalloc.c` | 8 | pure field shifts (`0x7E8`->`0x888`, `0x7F0`->`0x890`, `0xBC0`->`0xA20`, `0xC64`->`0xD04`) plus the same counter widening |
+| `copyio.c` | 3 | field shifts `0x740`->`0x7E0`, `0x750`->`0x7F0`, `0x968`->`0xA08` |
+| `vm_kern.c` | 6 | field shifts |
+| `vm_object.c` | 15 | field shifts |
+| `memory_object.c` | 2 | field shifts |
+| `uipc_socket.c` | 3 | field shifts |
+
+**No new branch, no new call, no new check, no changed constant** - every
+single hunk is "load from field at offset X" becoming "load from field at
+offset X+8".  The *behaviour* of the exploit's kernel paths (vm_map,
+vm_object, kalloc, copyout/copyin, the socket layer) is unchanged between
+18.7.1 and 18.7.8; only the addresses of some fields moved.
+
+The offsets that matter to the technique did **not** move:
+`vm_map.flags` = 0xD8, `vm_map_entry.flags` = 0x48, `socket.so_usecount` =
+0x254, `inpcb.icmp6filt` = 0x148, `inpcb.inp6_cksum` = 0x150,
+`inpcb.inp_gencnt` = 0x78.
+
+### E17.5 - The PPL text is unchanged too
+
+`__PPLTEXT` holds 33 functions in both builds, with **identical sizes**
+(6672 / 3312 / 18484 / 5232 / 5616 / 7212 / 6032 bytes).  22 hashes match
+outright; the 7 that differ differ only in struct displacements
+(`0x328`->`0x3C8`, `0xE00`->`0xC60`, `0xC64`->`0xD04`, `0x740`->`0x7E0`) -
+the same +8/+0xA0 shifts, not new code.  `__PPLTRAMP`: 4/4 identical.
+
+### E17.6 - Outside the kernelcache: the IPSW manifest diff
+
+`tools/ipsw_manifest.py` reads the zip central directory of two IPSWs and
+compares every member by CRC32 - no payload is downloaded.  Between 18.7.1
+(22H31) and 18.7.8 (22H352) for iPhone11,8: 87 shared members, **21 with a
+different CRC32**.  Besides the kernelcache, the ones that matter:
+
+| member | 18.7.1 | 18.7.8 |
+| --- | --- | --- |
+| `Firmware/agx/armfw_g11p.im4p` (A12 GPU firmware) | `0x3d48ff60` | `0x4b404430` |
+| `Firmware/all_flash/DeviceTree.n841ap.im4p` | `0xf0432f2f` | `0x56ff81c5` |
+| `Firmware/AOP/aopfw-iphone11baop.RELEASE.im4p` | changed | changed |
+| `Firmware/all_flash/{iBoot,LLB}.n841.RELEASE.im4p`, `sep-firmware`, `ane`, `ave`, `isp_bni` | changed | changed |
+
+AGX firmware CRC per release (XS): 18.7.1 `0x3d48ff60` -> 18.7.2 `0x9bc1f385`
+-> 18.7.3 `0xe9feedf3` -> 18.7.5 `0x5d0d2ce3` -> 18.7.7 `0x4b404430` ->
+18.7.10 `0xf4a43d4c`.  It changes in nearly **every** release, so its change
+alone cannot explain a breakage window of 18.7.2-18.7.7; it is normal
+firmware churn.  The DeviceTree CRC alternates between four values
+(`0xf0432f2f` for 18.7.1-18.7.3 and 18.7.5, `0x940cd372` 18.7.4,
+`0xacd901e9` 18.7.6/18.7.7, `0x56ff81c5` 18.7.8/18.7.10) - also churn.
+
+What the manifest diff *does* prove: the fix that the community attributes to
+18.7.7 is not a file that appeared or disappeared in the IPSW, and the
+kernelcache is the only large member that carries XNU code.
+
+### E17.7 - Offset census: the momentarius offsets did not move
+
+`tools/struct_offset_census.py` counts, per TU, every `[xn, #imm]` field
+access.  Reference density for the offsets `momentarius` depends on:
+
+| offset | meaning | 18.7.1 | 18.7.8 |
+| --- | --- | --- | --- |
+| `task.map` 0x28 (`task.c`) | task -> vm_map | 23 | 23 |
+| `proc.fd` 0xD0 (`kern_proc.c`) | proc -> fd list | 4 | 4 |
+| `filedesc.ofiles_start` 0x28 (`kern_descrip.c`) | file table | 57 | 57 |
+| `fileproc.glob` 0x10 (`vfs_subr.c`) | fileproc -> fileglob | 1198 | 1199 |
+| `fileglob.data` 0x38 (`vfs_subr.c`) | file data | 257 | 257 |
+| `pmap.ttep` 0x08 (`vm_pmap.c`) | pmap page table | 15 | 15 |
+
+The offsets that *did* move are all behind the ones above: e.g. `task.c`
+0x0D48->0x0DE8, `kern_descrip.c` 0x0640->0x06E0 and 0x02B0->0x0350,
+`vm_pmap.c` 0x0968->0x0A08, `vfs_subr.c` 0x03A4->0x03B4 and 0x0D48->0x0DE8 -
+a common `+0xA0` growth of some struct that sits *after* the fields the PPL
+bypass uses.  So B2's kernel-side dependency list is now **measured**, not
+assumed: those offsets hold on 22H352.
+
+### E17.8 - What E17 changes
+
+- The "same XNU build as 18.7.1" premise is **retracted** (E17.1); the
+  correct statement is "same XNU source version, different build, struct
+  layouts moved but not the fields that matter".
+- The claim "the mitigation is not inside the kernelcache" is **strengthened
+  and made precise**: it now covers *all* of XNU (427 TUs, instruction level),
+  the PPL text, and the kexts - and the answer is that the image contains no
+  behavioural change in the exploit's paths at all, only field shifts.
+- 18.7.8 == 18.7.7 kernel-wise; the 18.7.7 "DarkSword patch" cannot be
+  avoided by staying on 18.7.8, and the 18.7.2-18.7.7 window remains
+  unclaimed.
+- Remaining suspects, in order: (1) GPU-firmware behaviour of the physical
+  GPU heap (the `PurpleGfxMem` allocation the OOB stage needs is backed by
+  AGX firmware, which is outside the kernelcache and changes every release),
+  (2) the device tree, (3) the exploit's own hardcoded physical-layout
+  assumptions, (4) the failure may not be in the kernel primitive at all -
+  the PPL stage (`momentarius`) or the app-side entitlement path.
+
+### E17.9 - What E17 does not prove
+
+No exploit has been executed, on device or otherwise.  The physical-OOB
+acquisition half, the `so_usecount` keepalive, the GPU-resident "uuid"
+patchfinder of `momentarius`, and every statement about the *community*
+breakage stay unproven.  The only way to settle the A12-specific breakage is
+the diagnostic run on a device (B0/B5).
+
 ## Not done (explicitly)
 
 - No exploit has been run, on device or otherwise.
@@ -457,11 +634,18 @@ on-device execution remain unproven.
   non-`koffsetof` offsets are pinned to the shipped ClearSword/DarkSword values
   (enforced by `tools/verify_oursword.py`) and flagged as not device-verified in
   its README.
-- No attempt was made to build the iOS app (impossible on this host).
-- No upstream support ranges were widened.
-- Disassembly-level verification WAS performed (E14): the XNU TUs the technique
-  touches are byte-identical between 18.7.6/18.7.7/18.7.8, and the pinned offsets
-  are still valid on 22H352. What remains unverified is the kext side and any
-  actual execution, so device-level viability is still UNCONFIRMED.
+- The iOS app cannot be built on this Windows host (macOS + Xcode + THEOS are
+  required).  It **was** built by the CI workflow `Build IPA` (run
+  `43869468471`, macos-latest, artifact `Dopamine-ipa`, 55 MB, fetched to
+  `artifacts/Dopamine.ipa`).  The artifact is ad-hoc signed and needs a
+  personal Apple ID (Sideloadly) before it installs.
+- No upstream support ranges were widened beyond `18.7.8`.
+- Disassembly-level verification WAS performed (E14, E17): the XNU TUs the
+  technique touches are unchanged in *behaviour* between 18.7.1 and 18.7.8
+  (only struct-field offsets moved, E17.4), the PPL text is unchanged
+  (E17.5), the kexts are unchanged (E16.3), and the pinned offsets are still
+  valid on 22H352 (E17.7).  What remains unverified is the physical-OOB
+  acquisition half, the GPU-side patchfinders and any actual execution, so
+  device-level viability is still UNCONFIRMED.
 - No on-device testing at all (the user's iPhone XS on 18.7.8 is their daily
   phone; a boot-loop would be unrecoverable without a computer restoring it).

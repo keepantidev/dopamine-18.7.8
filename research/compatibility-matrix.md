@@ -19,7 +19,7 @@ python tools/inspect_firmware.py --version 18.7.8 --build 22H352 \
 | kfd `smith` | Kernel | 600 | 15.0-15.7.6; 16.0-16.5 | all | include 20G5026e |
 | weightBufs | Kernel | 800 | 15.2-15.5 | excludes `arm64` | — |
 | multicast_bytecopy | Kernel | 950 | 15.0-15.1.1 | excludes A8, A9, iPad13,6/7/10/11 | include 19C5026i |
-| **OurSword** (ours) | Kernel | 700 | **18.7.8** | A12, A13 | — |
+| **OurSword** (ours) | Kernel | 700 | **18.7.8** | A12 | — |
 | badRecovery | PAC | 1000 | 15.0-15.4.1 | all | include 19F5047e, 19F5057e, 19F5062g |
 | momentarius | PPL | 999 | 15.0-26.0.1 | A12, A13 | include 23B5044l, 23B5059e, 23B5064e |
 | dmaFail | PPL | 1000 | 15.0-16.5.1 | excludes A15, A16 on build 20F75 | include 20G5026e, 20G5037d, 20G5047d, 20G5058d |
@@ -31,7 +31,17 @@ string); `DPSupportExclude` only matters when the version is **inside** a range.
 
 Bolded ranges are the ones added by this port. 18.7.2-18.7.7 is deliberately
 claimed by nothing: that is the window the community reports as "A12 DarkSword
-broken", and its XNU state was never verified here.
+broken", and its XNU state was never verified here. 18.7.7 and 18.7.8 ship the
+**same** kernel (`xnu-11417.140.69.706.9~1`, E17.1), so the 18.7.8 entry is
+not "newer than the breakage" - it is the same code the community already
+reports as broken on A12.
+
+The 18.7.x line exists on **A12 only** (iPhone XS/XR: 18.7 ... 18.7.12).
+A13 (iPhone 11 / 11 Pro) goes 18.0 ... 18.6.2 and then straight to 26.0, so
+no A13 device ever ran 18.7.8 - `OurSword` therefore registers A12 alone
+(`DPSupportedDevices`), and the A13 entries that earlier revisions of this
+file carried for it were removed on 2026-11-16 after checking the signed
+firmware list (api.ipsw.me, iPhone12,1 / iPhone12,3).
 
 ## Target: iPhone XS (A12, arm64e), iOS 18.7.8 (22H352)
 
@@ -42,16 +52,28 @@ broken", and its XNU state was never verified here.
 | PPL | YES | momentarius (range `15.0-26.0.1`, A12 supported) - the only PPL bypass in this tree that covers 18.7.8 (dmaFail ends at 16.5.1, Titan is A14+ only) |
 
 `DOEnvironmentManager isSupported` = **YES**. The XNU side of the DarkSword
-technique is **BINARY-VERIFIED** on 22H352: the touched translation units are
-byte-identical to 18.7.6/18.7.7, the kernel carries the same XNU build
-(`xnu-11417.140.69`), and `socket.usecount`=0x254 / `inpcb.icmp6filt`=0x148 /
-`inpcb.inp6_cksum`=0x150 are unchanged. The `setsockopt`/`getsockopt` half is
+technique is **BINARY-VERIFIED** on 22H352: every offset the technique touches
+(`socket.so_usecount`=0x254 / `inpcb.icmp6filt`=0x148 / `inpcb.inp6_cksum`=0x150 /
+`inpcb.inp_gencnt`=0x78 / `vm_map.flags`=0xD8 / `vm_map_entry.flags`=0x48) is
+re-verified individually on 22H352, and the whole image was swept
+instruction-by-instruction against 18.7.1 (E17): all 427 translation units,
+the PPL text and the kexts differ only by *struct-field* shifts, never by a
+changed decision, branch or check. The `setsockopt`/`getsockopt` half is
 additionally **EXECUTION-VERIFIED** (`tools/exploit_dryrun.py`, E15): the
 kernel's own handler bytes were emulated on the 18.7.8 XS kernelcache and the
 32-byte GET/SET copy, EINVAL, EMSGSIZE, the RFC 3542 zero-length clear and the
 32-byte clamp all behave as the exploit expects. What is still unproven is the
-physical-OOB half, the kext side (IOSurface / IOMobileFramebuffer) and any
+physical-OOB half, the GPU-resident patchfinder of `momentarius` and any
 actual execution on hardware.
+
+**18.7.8 ships the same kernel as 18.7.7** (both
+`xnu-11417.140.69.706.9~1`, E17.1). Staying on 18.7.8 therefore buys no
+kernel-side advantage over 18.7.7, and the community's "A12 DarkSword broken
+in 18.7.2-18.7.7" report applies to 18.7.8 verbatim. The kernelcache itself
+carries **no behavioural mitigation** (E17.8), so the breakage must come from
+outside the image: the AGX GPU firmware's physical heap behaviour, the device
+tree, the exploit's own physical-layout assumptions, or a failure that is not
+in the kernel primitive at all (PPL stage / entitlement path).
 
 ### Emulated ICMP6_FILTER handler, all nine attributed kernelcaches (E15 + E16)
 

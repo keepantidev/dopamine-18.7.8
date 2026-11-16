@@ -40,11 +40,14 @@ OurSword for `18.7.8` only. The 18.7.2-18.7.7 window stays unclaimed on purpose:
 that is where the community reports A12 DarkSword being broken, and it was never
 verified here.
 
-What is now **BINARY-VERIFIED** on 22H352 (experiment-log E14):
+What is now **BINARY-VERIFIED** on 22H352 (experiment-log E14, corrected in E17):
 
-- the kernel carries the same Darwin/XNU build as 18.7.1
-  (`Darwin Kernel Version 24.6.0`, `xnu-11417.140.69`), so every struct layout the
-  exploit depends on is identical by construction;
+- the kernel carries the same XNU *source* version as 18.7.1
+  (`xnu-11417.140.69`), but **not the same XNU build**: 18.7.1 is
+  `xnu-11417.140.69.700.6~5`, 22H352 is `xnu-11417.140.69.706.9~1`.  E14's
+  "identical struct layouts by construction" argument is therefore retracted;
+  every offset the technique depends on was re-verified individually instead
+  (E17.1, E17.7);
 - the XNU translation units the technique touches are byte-identical between
   18.7.6, 18.7.7 and 18.7.8 (`uipc_socket.c` 27/27, `in_pcb.c` 12/12,
   `icmp6.c` 10/10, `ip6_output.c` 16/16, `ip_input.c` 12/12, `ip6_input.c` 10/10);
@@ -67,7 +70,7 @@ offsets are identified by instruction, not by assumption:
 
 What is still **unresolved**: the mitigation that broke A12 DarkSword is not in
 those XNU paths, so it must live in kexts (IOSurface / IOMobileFramebuffer), in
-the PPL configuration, or outside the kernel image. 18.7.10 was checked and is
+the PPL configuration, or outside the kernel image.  18.7.10 was checked and is
 *not* equivalent to 18.7.8 (`in_pcb.c` 5/12, `ip_input.c` 3/12), so it is not
 claimed either.
 
@@ -81,25 +84,52 @@ shift (`adrp` page), and the IOSurface getter offsets are identical 25/25 - the
 `memoryDescriptor` = 0x30 layout still holds. 221 of 224 kexts are byte-equal
 to the build that works.
 
-Consequence: **the mitigation is not inside the kernelcache at all** - neither in
-the XNU translation units (E14) nor in the kexts (E16.3). What is left is
-outside the image: GPU firmware / boot images, the IOSurface *physical* mapping
-behaviour the exploit's first half depends on, the exploit's own device-state
-assumptions, or a failure mode that is not a kernel change at all (mapping size,
-entitlement, PPL path). The community's "A12 DarkSword broken in 18.7.2-18.7.7"
-report cannot be attributed to a kernel-side change, and the first diagnostic
-run on the device is the test that settles it.
+**E17 pushes the whole kernelcache through the same treatment and comes back
+empty.**  All 427 translation units of the image were swept between 18.7.1 and
+18.7.8, the PPL text was diffed, and the interesting TUs were diffed
+instruction by instruction:
+
+- XNU: every changed function in `vm_map.c`, `vm_object.c`, `kalloc.c`,
+  `copyio.c`, `vm_kern.c`, `memory_object.c` and `uipc_socket.c` differs only by
+  *struct-field offsets* (a counter at `vm_map+0xDC` widened to 64-bit at
+  `+0xE0`, everything behind it `+8`; `task`/`filedesc`/`pmap` fields `+0xA0`).
+  No new branch, no new call, no new check (E17.4);
+- PPL: `__PPLTEXT` 33 functions, identical sizes, 7 differ by the same field
+  shifts; `__PPLTRAMP` 4/4 identical (E17.5);
+- kexts: unchanged (E16.3);
+- the offsets the technique uses (`vm_map.flags`=0xD8, `vm_map_entry.flags`=0x48,
+  `socket.so_usecount`=0x254, `inpcb.icmp6filt`=0x148) did **not** move.
+
+Consequence: **there is no behavioural mitigation inside the kernelcache** - the
+image between the build that works and the build we target contains offset
+churn, not a changed decision.  Outside the kernelcache the IPSW manifest diff
+(E17.6) shows the AGX GPU firmware (`armfw_g11p.im4p`, A12 = G11P) and the
+DeviceTree changed - but the GPU firmware changes in nearly every release, so
+it cannot explain a 18.7.2-18.7.7 window by itself.
+
+Note also that **18.7.7 and 18.7.8 ship the same kernel** (both
+`xnu-11417.140.69.706.9~1`): whatever the community reports about A12 on 18.7.7
+applies to 18.7.8 verbatim, and staying on 18.7.8 buys no kernel-side
+advantage over 18.7.7.
+
+What is left, in order: (1) the behaviour of the GPU heap in the AGX firmware
+- the physically contiguous `PurpleGfxMem` allocation the OOB stage needs is
+backed by firmware that is not in the kernelcache; (2) the device tree;
+(3) the exploit's own physical-layout assumptions; (4) the failure may not be
+in the kernel primitive at all - it may be the PPL stage (`momentarius`) or the
+app-side entitlement path.
 
 Reproduce: `python tools/inspect_firmware.py --version 18.7.8 --build 22H352`.
 
 ### Possible directions (NOT yet validated)
 
-1. **Diff the remaining XNU TUs** (`vm_map.c`, `memory_object.c`, `vnode.c`,
-   kalloc) between 18.7.1 and 18.7.8 - the only kernel-side paths the technique
-   touches that have not been compared yet. If they are byte-identical too, the
-   search leaves the kernelcache entirely.
-2. **Compare boot images / GPU firmware** between 18.7.1 (works) and 18.7.6
-   (reported broken) instead of the kernelcache.
+1. **Device run of the diagnostic build** - the only measurement that settles
+   which half fails (kernel primitive vs PPL vs GPU heap).  The build in
+   `artifacts/Dopamine.ipa` stops right after the kernel stage and before any
+   bootstrap write.
+2. **Compare the AGX firmware / DeviceTree** between 18.7.1 and 18.7.6 in
+   detail (the manifests differ; the payload can be fetched with
+   `tools/ipsw_manifest.py --fetch`).
 3. **Extend XPF / libjailbreak for the 22H352 kernel** so `gatherSystemInformation`
    and `buildPhysRWPrimitive` succeed. This means new hardcoded/dynamic offsets
    and new kernelcache patchfinding, and is a large, offset-heavy task.
@@ -118,7 +148,20 @@ hardcoded graphics physical addresses. Its kernel-side dependencies
 `fileglob.data`=0x38, `task.map`=0x28, `pmap.tte`=0x0, `pmap.ttep`=0x8,
 `vm_map` min/max VA at 0x20/0x28) are all selected by Darwin version, and
 22H352 carries the same `Darwin 24.6.0` / `xnu-11417.140.69` as the 18.7.1 build
-where it was known to work, so those offsets still hold.
+where it was known to work.
+
+Those kernel-side offsets are now **measured**, not assumed (E17.7): the
+per-TU displacement census (`tools/struct_offset_census.py`) counts the
+reference density of every offset on 22H352 against 18.7.1 and it is
+unchanged - `task.map` 0x28: 23/23, `proc.fd` 0xD0: 4/4,
+`filedesc.ofiles_start` 0x28: 57/57, `fileproc.glob` 0x10: 1198/1199,
+`fileglob.data` 0x38: 257/257, `pmap.ttep` 0x08: 15/15.  The offsets that *did*
+move sit *behind* those fields (`task.c` 0x0D48->0x0DE8,
+`kern_descrip.c` 0x0640->0x06E0, `vm_pmap.c` 0x0968->0x0A08 - a common `+0xA0`
+growth of a struct that comes later), so the PPL bypass's own field accesses
+are untouched.  The PPL text itself was diffed instruction by instruction
+(E17.5): 33 functions, identical sizes, 22 identical hashes, the 7 differing
+ones only by the same field shifts; `__PPLTRAMP` 4/4 identical.
 
 What is **not** verified is the graphics half: the physical BAR `0x206050000`,
 the `"uuid"` patchfinder inside the GPU text, the `mrs x8/x29, SCTLR_EL1` hook and
@@ -126,11 +169,15 @@ the `IO_MAP_INNER_WRITEBACK` IOSurface mapping. The kext *code* is now cleared
 (E16.3: IOSurface / IOMobileGraphicsFamily / AGXG11P are function-identical to
 18.7.1), but the patchfinder target lives in the **GPU's physical memory**, which
 is not in the kernelcache - `com.apple.AGXG11P` contains zero `"uuid"` hits, so
-this half cannot be closed off-device. `UNCONFIRMED` without the device.
+this half cannot be closed off-device.  The AGX firmware that backs that GPU
+memory *does* change between releases (E17.6: `armfw_g11p.im4p` CRC
+`0x3d48ff60` on 18.7.1 -> `0x4b404430` on 18.7.8), but it changes in nearly
+every release, so it cannot single-handedly explain the window either.
+`UNCONFIRMED` without the device.
 
 ## B3 - Cannot build the iOS app locally on this host
 
-Severity: **medium** for producing a `.ipa`; does not block analysis.
+Severity: **medium** for producing a `.ipa`; the build itself is done.
 
 The build is macOS + Xcode + THEOS + Procursus only (`.github/workflows/main.yml`).
 This host is Windows with no `make`, `clang`, `ldid`, or `xcodebuild` (see
@@ -139,13 +186,39 @@ false. The build is therefore done by the CI workflow `Build IPA`
 (`.github/workflows/build-ipa.yml`, `workflow_dispatch`, `macos-latest`), which
 produces the `Dopamine-ipa` artifact from the pushed branch.
 
-## B4 - Cannot pin submodule revisions
+That workflow has now been run: run `43869468471` on `main` succeeded and the
+artifact was fetched to `artifacts/Dopamine.ipa` (55,425,987 bytes).  The IPA
+carries `Payload/Dopamine.app` with the bootstrap tarballs, `basebin.tar`,
+`libjailbreak` / `libxpf` / `libchoma`, and the Sileo / Zebra debs.  It is
+**ad-hoc signed** - it needs a personal Apple ID through Sideloadly before it
+will install, and that step is deferred until the user connects the phone.
 
-Severity: **medium** for reproducibility.
+The binary in that IPA does **not** contain `OurSword` (0 hits): the project
+file change that registers it has not been through a build yet, so the
+artifact still ships only the upstream exploit set plus the widened
+`DPSupportedRanges`.  The `18.7.8` range entry *is* in it - that part is only
+a selection gate, not a working-exploit claim.
 
-The tree has no `.git` and `git` is not installed, so the exact ChOma/XPF/kfd/
-opainject/litehook commits cannot be resolved from this checkout. Sources are
-readable but their pinned upstream revisions are `UNCONFIRMED`.
+## B4 - Submodule revisions pinned in CI, not in the git index
+
+Severity: **low** for reproducibility (the SHAs are known).
+
+The tree has no gitlink entries in `HEAD` - the submodule directories
+(`BaseBin/ChOma`, `BaseBin/XPF`, `BaseBin/opainject`,
+`BaseBin/_external/modules/litehook`) are empty on disk and `.gitmodules` points
+at paths the index does not track.  The exact upstream revisions are therefore
+pinned explicitly in the CI workflow instead
+(`.github/workflows/build-ipa.yml:42-45`):
+
+- ChOma `7dccded6bc17081c08f5f5cdbd7a4b051543a825`
+- XPF `9e12b8faa7444f6fe7f699aec6b6c96d151455d3`
+- opainject `849bb296ea8bc0643a2966485ea3c3c96ebdcd5b`
+- litehook `0d9d17afc011d2a8dfe67a4f7803ff99143d0f0d`
+
+`Application/Dopamine/Exploits/kfd/kfd` is a fifth submodule in `.gitmodules`
+but has no CI pin and no content locally; the kfd exploit is out of range for
+18.7.8 anyway, so it does not affect this port.  `main.yml` uses
+`submodules: recursive`, which is a no-op for these paths.
 
 ## B5 - No device test
 
@@ -154,21 +227,28 @@ Severity: **medium**.
 The task forbids modifying hardware, so no `DEVICE-VERIFIED` claim can be made.
 Kernelcaches for 18.7.1/18.7.6/18.7.7/18.7.8/18.7.10 (XR and XS) have been
 obtained and provenance-checked (E16.1), so the XNU half of B1/B2 is
-binary-verified; the `setsockopt`/`getsockopt` half is now execution-verified in
-an emulator on all nine builds (E16.2); the kext half is binary-verified (E16.3).
-What remains unverified is the physical-OOB acquisition half, the GPU-resident
-patchfinder, and any actual execution on hardware.
+binary-verified; the `setsockopt`/`getsockopt` half is execution-verified in
+an emulator on all nine builds (E16.2); the kext half is binary-verified (E16.3);
+and the whole kernelcache - all 427 TUs, PPL text and kexts - was swept
+instruction-by-instruction against 18.7.1 and shows no behavioural change in
+the exploit's paths (E17).  What remains unverified is the physical-OOB
+acquisition half, the GPU-resident patchfinder, and any actual execution on
+hardware.
 
 ## Recommended next actions
 
-1. Build the `.ipa` through `Build IPA` (macOS runner) and run the **diagnostic**
-   variant on an owned A12/A13 device: it stops right after root, before any
-   bootstrap write, so it proves the physical-OOB half without touching the
-   device's writable volume (B0/B5).
-2. Diff the remaining XNU TUs (`vm_map.c`, `memory_object.c`, `vnode.c`) and, if
-   they are clean, the boot images / GPU firmware - to finish the mitigation
-   hunt that left the kernelcache in E16.4.
-3. Add `Exploits/OurSword` to `Application/Dopamine.xcodeproj`, build on macOS/
-   Xcode, then run on an owned A12/A13 device and watch for panics (B0).
+1. **Device run of the diagnostic build** - the only measurement that settles
+   which half fails (kernel primitive vs PPL vs GPU heap vs entitlement path).
+   `artifacts/Dopamine.ipa` is built and stops right after root, before any
+   bootstrap write, so it cannot touch the writable volume.  Signing it with a
+   personal Apple ID (Sideloadly) and installing it is the next action, and it
+   is deferred until the user connects the phone.
+2. **Compare the AGX firmware / DeviceTree** between 18.7.1 and 18.7.6 in
+   detail (the manifests differ; the payload can be fetched with
+   `tools/ipsw_manifest.py --fetch` and unpacked with `tools/im4p_unpack.py`).
+3. **Add `Exploits/OurSword` to `Application/Dopamine.xcodeproj`**, rebuild via
+   `Build IPA`, then run on an owned A12/A13 device and watch for panics (B0).
+   The current artifact does not contain `OurSword` at all.
 4. If a kernel primitive is viable, extend XPF offsets for 22H352.
-5. Only after BUILD/DEVICE verification, consider treating the support data as real.
+5. Only after BUILD/DEVICE verification, consider treating the support data as
+   real.
