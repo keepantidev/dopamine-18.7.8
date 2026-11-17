@@ -317,6 +317,68 @@ kernel-base walk are **not** what stands between the port and a working
 jailbreak on 18.7.8.  The remaining unknown is the physical-OOB acquisition -
 a property of the running device, not of the image.
 
+### The leak path, measured out of the code (E29)
+
+The exploit's first stage reads `inp_gencnt` out of the buffer that
+`__proc_info(PROC_INFO_CALL_PIDFILEPORTINFO, PROC_PIDFILEPORTSOCKETINFO)`
+copies out - `struct socket_fdinfo`.  That path was never covered by the
+per-TU census: `proc_info.c`, `socket_info.c` and `kern_fileport.c` carry **no
+`__FILE__` anchor** in the stripped kernelcache, so the tooling could not reach
+them.  `tools/socket_info_probe.py` reaches them through the call graph and
+measures the layout instead of trusting the headers:
+
+| what is measured | how | value (all 14 builds) |
+| --- | --- | --- |
+| `sizeof(struct socket_fdinfo)` | the `mov w2, #SIZE` of the copyout call in `pid_socketinfo()` | **0x318** |
+| offset of `psi` in the buffer | the `add x1, xN, #PSI` in the caller | **0x18** |
+| where the gencnt is read from | `ldr xM, [xInp, #0x78]` in `fill_socketinfo()` | **inpcb+0x78** |
+| where the gencnt is written to | `str xM, [xSi, #0xf8]` in `fill_socketinfo()` | **socket_info+0xf8** |
+| **where the module reads it** | the sum of the three | **buffer+0x110** |
+| `pid_socketinfo()` body | relocation-tolerant hash | `91e43617b4dadf4e` in all 14 |
+
+| kernelcache | build | layout | `fill_socketinfo` hash |
+| --- | --- | --- | --- |
+| `kc_1871.decompressed` | 22H31 (XS 18.7.1) | unchanged | `883465de1574a6ac` |
+| `kc_22H31.decompressed` | 22H31 (XR 18.7.1) | unchanged | `883465de1574a6ac` |
+| `kc_1876.decompressed` | 22H320 (XR 18.7.6) | unchanged | `883465de1574a6ac` |
+| `kc_22H124.decompressed` | 22H124 (18.7.2) | unchanged | `883465de1574a6ac` |
+| `kc_1877.decompressed` | 22H340 (XS 18.7.7) | unchanged | `883465de1574a6ac` |
+| `kc_22H217.decompressed` | 22H217 (18.7.3) | unchanged | `883465de1574a6ac` |
+| `kc_22H340.decompressed` | 22H340 (XR 18.7.7) | unchanged | `883465de1574a6ac` |
+| `kc_22H355.decompressed` | 22H355 (18.7.9) | unchanged | `883465de1574a6ac` |
+| **`kc_1878_xs.decompressed`** | **22H352 (XS 18.7.8 - target)** | **unchanged** | **`883465de1574a6ac`** |
+| `kc_22H384.decompressed` | 22H384 | unchanged | `5a894f8aa68c846c` |
+| `kc_22H390.decompressed` | 22H390 | unchanged | `5a894f8aa68c846c` |
+| `kc_18710.decompressed` | 22H374 (XS 18.7.10) | unchanged | `5a894f8aa68c846c` |
+| `kc_1878.bin.decompressed` | 22H352 (XR 18.7.8) | unchanged | `883465de1574a6ac` |
+| `kc_18710.bin.decompressed` | 22H374 (XR 18.7.10) | unchanged | `5a894f8aa68c846c` |
+
+The two `fill_socketinfo` hashes differ by **four instructions**:
+`ldr x1, [x21, #0xa98]` became `ldr x1, [x21, #0xae8]` - a global that moved
+`0x50` bytes inside `__DATA_CONST`.  All 285 instructions, including the
+gencnt copy, are otherwise identical, and the change lands **after** the
+target (between 22H355 and 22H384).  Between 18.7.1 and 18.7.8 the whole leak
+path is byte-identical.
+
+**Apple's own patch boundary agrees.**  The DarkSword CVEs are public:
+CVE-2025-43510 ("memory management vulnerability in the iOS kernel") and
+CVE-2025-43520 ("memory corruption vulnerability in the iOS kernel - a
+kernel-mode race condition in XNU's virtual filesystem, exploited to build
+physical and virtual memory read/write primitives"), both patched in **iOS
+18.7.2 and 26.1**.  That is the same boundary E18/E22 measured from the
+binaries (the VM path), and E29 shows the **fileport / `proc_info` entry was
+not part of the patch**.
+
+### The IPA carries the current module (E29.6)
+
+`tools/verify_ipa_payload.py` compares the bundle against the source:
+
+| artifact | `OurSword.framework/OurSword` | verdict |
+| --- | --- | --- |
+| `artifacts/ci-43893771268/Dopamine.ipa` | 94 608 B | STALE (pre-E27 oracle, `reverse_memmem`) |
+| `artifacts/ci-43927748879/Dopamine.ipa` | 94 608 B | STALE (pre-E27 oracle, `reverse_memmem`) |
+| `artifacts/ci-44082699470/Dopamine.ipa` | 94 400 B | **MATCHES SOURCE** |
+
 ## Target: iPhone XS (A12, arm64e), iOS 18.7.8 (22H352)
 
 | Type | Available? | Selected |

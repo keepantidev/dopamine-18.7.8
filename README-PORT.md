@@ -265,6 +265,45 @@ Consequence: **one** premise is left, not two.  The physical-OOB acquisition
 flight - is a property of the running device.  Everything the module reads out
 of the kernel is proven against twelve images, including the target's.
 
+**Then the one path the census could not reach was measured (E29).**  The
+per-TU sweep of E18 is built on the `__FILE__` anchors that survive in the
+stripped kernelcache, and the three translation units the exploit's first
+stage runs through have **none** in either build - `proc_info.c`,
+`socket_info.c`, `kern_fileport.c`.  So the code that produces the buffer the
+module reads `inp_gencnt` from had never been read out of the image; the
+`0x110` offset was a header belief.  `tools/socket_info_probe.py` reaches
+those functions through the call graph and measures the layout instead:
+
+- `sizeof(struct socket_fdinfo)` = **0x318** - the `mov w2, #SIZE` of the
+  copyout call in `pid_socketinfo()`;
+- the gencnt is read from **`inpcb+0x78`** and written to
+  **`socket_info+0xf8`**, hence at **buffer+0x110** - the constant the module
+  hardcodes;
+- `pid_socketinfo()` is byte-identical in **all fourteen** local kernelcaches;
+  `fill_socketinfo()` differs only in the four newest ones, by a single global
+  that moved `0x50` bytes inside `__DATA_CONST` (`ldr x1, [x21, #0xa98]` ->
+  `#0xae8`) - and that change lands **after** the target, between 22H355
+  (18.7.9) and 22H384.
+
+Between 18.7.1 and 18.7.8 the whole leak path is therefore **byte-identical**,
+and the hardcoded offset is the one the target build produces.
+
+**Apple's own patch boundary agrees (external).**  The DarkSword CVEs are
+public: **CVE-2025-43510** ("memory management vulnerability in the iOS
+kernel") and **CVE-2025-43520** ("memory corruption vulnerability in the iOS
+kernel - a kernel-mode race condition in XNU's virtual filesystem ... exploited
+to build physical and virtual memory read/write primitives"), both patched in
+**iOS 18.7.2 and 26.1**.  That is exactly the release E18/E22 measured from the
+binaries, and E29 shows the **fileport / `proc_info` entry was not part of
+Apple's patch** - it was aimed at the memory-management / VM path.
+
+**And the bundle was checked against the source (E29.6).**
+`tools/verify_ipa_payload.py` proves that an IPA carries the current module:
+every log literal of `OurSword.m` must be in `OurSword.framework/OurSword`, no
+pre-E27 literal may be, and the scan marker must be materialised.  Run
+`44082699470` **matches**; the two older artifacts are stale (they still carry
+the process-name oracle and `reverse_memmem`).
+
 ## What is here
 
 | Path | Purpose |
@@ -277,6 +316,7 @@ of the kernel is proven against twelve images, including the target's.
 | `research/kernel-diff-22H31-vs-22H352.txt` | Generated 18.7.1-vs-18.7.8 kernelcache diff |
 | `artifacts/Dopamine.ipa` | CI-built IPA (run `43927748879`), ad-hoc signed |
 | `artifacts/ci-43927748879/Dopamine.ipa` | CI-built IPA (run `43927748879`), contains `OurSword` |
+| `artifacts/ci-44082699470/Dopamine.ipa` | CI-built IPA (run `44082699470`), **verified to carry the current `OurSword`** (E29.6) |
 | `tools/inspect_firmware.py` | Read-only port of the exploit-gating logic |
 | `tools/analyze_ipsw.py` | Read-only IPSW / kernelcache inspector |
 | `tools/fetch_kernelcache.py` | HTTP-Range extractor for the kernelcache |
@@ -318,6 +358,8 @@ of the kernel is proven against twelve images, including the target's.
 | `tools/pmap_auth_sites.py` | The authenticated reads of one signed field, per function, diffed per build (pins a hardening to a release) |
 | `tools/verify_runtime_offsets.py` | Proves libjailbreak's runtime offsets against a kernelcache, by data and by instruction (E26) |
 | `tools/zone_census.py` | Reads the kernel's own `kalloc_type` table out of a kernelcache: every typed struct, its size class and its zone (E27) |
+| `tools/socket_info_probe.py` | Measures the `proc_info` socket-info layout out of the kernel code and compares builds (E29) |
+| `tools/verify_ipa_payload.py` | Proves that an IPA carries the current exploit module, not a stale one (E29.6) |
 | `.github/workflows/build-ipa.yml` | CI: builds `Dopamine.ipa` (macOS runner) |
 | `tests/` | Unit tests for the tools |
 
@@ -355,13 +397,15 @@ the exploit survives on the device is a separate, still-open question.
 
 The produced IPA is only ad-hoc (`ldid`) signed and will not install as-is.
 
-The last successful run is `43893771268`; its artifact is at
-`artifacts/ci-43893771268/Dopamine.ipa` (55,442,158 bytes) and it contains
+The last successful run is `44082699470`; its artifact is at
+`artifacts/ci-44082699470/Dopamine.ipa` (55,443,850 bytes) and it contains
 `DarkSword`/`ClearSword`/`momentarius` with the widened `18.7.8` ranges **and**
 `OurSword.framework` (priority 700, A12, range `18.7.8`-`18.7.8`,
 `DPExploitType` = `Kernel`, `DPExploitRequirements` = `contiguousMapping`).
-The earlier run `43869468471` (artifact `artifacts/Dopamine.ipa`) predates the
-Xcode target and does **not** contain `OurSword`.
+`tools/verify_ipa_payload.py` proves that this bundle carries the **current**
+exploit module; run `43927748879` and `43893771268` are stale in that respect.
+The run before the Xcode target (`43869468471`, artifact
+`artifacts/Dopamine.ipa`) does **not** contain `OurSword` at all.
 
 `OurSword` **is** a real Xcode target now (added in `87bf25b`; the project
 file is checked by `tools/check_pbxproj.py`).

@@ -2316,6 +2316,166 @@ The parity checker now enforces (1) mechanically: it parses both assignments
 out of the two source files and fails if they differ
 (`the scan marker is the reference's own corrupted_filter_marker value`).
 
+### E29.1 - The path the exploit actually uses to learn `inp_gencnt`
+
+The first thing the module does after spraying the ICMPv6 sockets is read the
+generation counter of every sprayed socket.  It gets it out of the buffer that
+
+    __proc_info(PROC_INFO_CALL_PIDFILEPORTINFO, PROC_PIDFILEPORTSOCKETINFO)
+
+copies out.  That buffer is `struct socket_fdinfo`:
+
+    struct socket_fdinfo { struct proc_fileinfo pfi; struct socket_info psi; };
+
+and the gencnt is `struct in_sockinfo.insi_gencnt` inside the `soi_proto`
+union, so the offset in the buffer is header arithmetic:
+
+    offsetof(socket_fdinfo, psi)        = 0x18   (struct proc_fileinfo)
+  + offsetof(socket_info,  soi_proto)   = 0xf0
+  + offsetof(in_sockinfo,  insi_gencnt) = 0x08
+  = 0x110                              <- what the module hardcodes
+
+**Why this needed its own experiment.**  The per-TU census of E18 works on the
+`__FILE__` anchors that survive in the stripped kernelcache, and `proc_info.c`,
+`socket_info.c` and `kern_fileport.c` have **no** `__FILE__` string in either
+build - they are unreachable for that tooling, so no earlier experiment ever
+looked at them.  E26 proved the *offsets the module asks libjailbreak for*;
+it never looked at the *kernel code that produces the buffer*.  A change of
+`sizeof(struct proc_fileinfo)`, of `struct socket_info` or of the union layout
+would move the field the exploit reads without changing a single byte of the
+exploit - exactly the class of break E17 found elsewhere.
+
+### E29.2 - The measurement (`tools/socket_info_probe.py`)
+
+The tool does not trust the headers; it measures the layout in the code:
+
+1. **`sizeof(struct socket_fdinfo)`** is the immediate of the `mov w2, #SIZE`
+   in the copyout call shape
+   `add x0, sp, #K ; mov x1, xN ; mov w2, #SIZE ; bl copyout`
+   inside `pid_socketinfo()`.
+2. **the gencnt copy** is `ldr xM, [xInp, #0x78]` (`inp->inp_gencnt`) followed
+   by `str xM, [xSi, #0xf8]` (`si->soi_proto.pri_in.insi_gencnt`) in
+   `fill_socketinfo()`.  The callee that holds both is found through the call
+   graph; it must additionally store at `0x88`/`0x90` (`soi_so`, `soi_pcb`), so
+   that a stack slot sitting at `0x78` cannot be mistaken for the inpcb.
+   (That guard exists because an earlier version of the tool matched a
+   `ldr x8, [sp, #0x78]` in an unrelated function on 18.7.1.)
+3. **the offset of `psi`** inside `socket_fdinfo` is the immediate of the
+   `add x1, xN, #PSI` in the caller.
+4. the two functions are compared between builds with the relocation-tolerant
+   normalisation of `tools/kernel_tu_diff.py`, so "the layout did not move" is
+   a measurement and not a hope.
+
+### E29.3 - The result, on all fourteen local kernelcaches
+
+| kernelcache | build | `sizeof(socket_fdinfo)` | `psi` | gencnt from | gencnt to | **gencnt in buffer** | `fill_socketinfo` hash | `pid_socketinfo` hash |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `kc_1871` | 22H31 (XS 18.7.1) | 0x318 | 0x18 | inpcb+0x78 | socket_info+0xf8 | **0x110** | `883465de1574a6ac` | `91e43617b4dadf4e` |
+| `kc_22H31` | 22H31 (XR 18.7.1) | 0x318 | 0x18 | inpcb+0x78 | socket_info+0xf8 | **0x110** | `883465de1574a6ac` | `91e43617b4dadf4e` |
+| `kc_1876` | 22H320 (XR 18.7.6) | 0x318 | 0x18 | inpcb+0x78 | socket_info+0xf8 | **0x110** | `883465de1574a6ac` | `91e43617b4dadf4e` |
+| `kc_22H124` | 22H124 (18.7.2) | 0x318 | 0x18 | inpcb+0x78 | socket_info+0xf8 | **0x110** | `883465de1574a6ac` | `91e43617b4dadf4e` |
+| `kc_1877` | 22H340 (XS 18.7.7) | 0x318 | 0x18 | inpcb+0x78 | socket_info+0xf8 | **0x110** | `883465de1574a6ac` | `91e43617b4dadf4e` |
+| `kc_22H217` | 22H217 (18.7.3) | 0x318 | 0x18 | inpcb+0x78 | socket_info+0xf8 | **0x110** | `883465de1574a6ac` | `91e43617b4dadf4e` |
+| `kc_22H340` | 22H340 (XR 18.7.7) | 0x318 | 0x18 | inpcb+0x78 | socket_info+0xf8 | **0x110** | `883465de1574a6ac` | `91e43617b4dadf4e` |
+| `kc_22H355` | 22H355 (18.7.9) | 0x318 | 0x18 | inpcb+0x78 | socket_info+0xf8 | **0x110** | `883465de1574a6ac` | `91e43617b4dadf4e` |
+| **`kc_1878_xs`** | **22H352 (XS 18.7.8 - target)** | 0x318 | 0x18 | inpcb+0x78 | socket_info+0xf8 | **0x110** | `883465de1574a6ac` | `91e43617b4dadf4e` |
+| `kc_22H384` | 22H384 | 0x318 | 0x18 | inpcb+0x78 | socket_info+0xf8 | **0x110** | `5a894f8aa68c846c` | `91e43617b4dadf4e` |
+| `kc_22H390` | 22H390 | 0x318 | 0x18 | inpcb+0x78 | socket_info+0xf8 | **0x110** | `5a894f8aa68c846c` | `91e43617b4dadf4e` |
+| `kc_18710` | 22H374 (XS 18.7.10) | 0x318 | 0x18 | inpcb+0x78 | socket_info+0xf8 | **0x110** | `5a894f8aa68c846c` | `91e43617b4dadf4e` |
+| `kc_1878_xr` | 22H352 (XR 18.7.8) | 0x318 | 0x18 | inpcb+0x78 | socket_info+0xf8 | **0x110** | `883465de1574a6ac` | `91e43617b4dadf4e` |
+| `kc_18710_xr` | 22H374 (XR 18.7.10) | 0x318 | 0x18 | inpcb+0x78 | socket_info+0xf8 | **0x110** | `5a894f8aa68c846c` | `91e43617b4dadf4e` |
+
+The **layout** is the same in every build: `sizeof(struct socket_fdinfo)` =
+0x318, `psi` at 0x18, the gencnt read from `inpcb+0x78`, written to
+`socket_info+0xf8`, and therefore at **+0x110 in the copyout buffer** - the
+constant the module hardcodes.  `pid_socketinfo()` is byte-identical
+(`91e43617b4dadf4e`) in all fourteen.
+
+### E29.4 - The one difference, and why it is not ours
+
+`fill_socketinfo()` has two hashes in the table above.  The difference is
+**four instructions**:
+
+```
+- ldr x1, [x21, #0xa98]        (18.7.1 ... 18.7.9)
++ ldr x1, [x21, #0xae8]        (22H384, 22H390, 18.7.10)
+```
+
+`x21` is a page base of `__DATA_CONST`; the global it points at simply moved
+`0x50` bytes inside the data segment.  Everything else - all 285 instructions,
+including the `ldr`/`str` pair that copies the gencnt - is identical, and the
+same change appears on XS and XR alike.  It lands **between 22H355 (18.7.9)
+and 22H384**, i.e. *after* the target build, and it is data-layout churn of
+the kind E17 already catalogued elsewhere, not a behavioural change.
+
+For the target this means: between 18.7.1 and 18.7.8 the whole leak path -
+`proc_info` -> `pid_socketinfo` -> `fill_socketinfo` - is **byte-identical**.
+
+### E29.5 - Apple's own patch boundary (external corroboration)
+
+The DarkSword CVEs are public, and their patch boundary matches E18/E22
+exactly:
+
+| CVE | description | patched in |
+| --- | --- | --- |
+| CVE-2025-43510 | memory management vulnerability in the iOS kernel | iOS 18.7.2 / 26.1 |
+| CVE-2025-43520 | memory corruption vulnerability in the iOS kernel - a kernel-mode race condition in XNU's VFS, "exploited to build physical and virtual memory read/write primitives" | iOS 18.7.2 / 26.1 |
+
+Apple's own support page for 18.7.7 states that the DarkSword fixes first
+shipped in 2025, that 18.7.7 was released on March 24 2026, and that the
+release "enabled the availability of iOS 18.7.7 for more devices" on
+April 1 2026 - iPhone XS among them.
+
+That is an **independent** confirmation of the 18.7.2 boundary this port
+measured from the binaries: Apple's mitigation of the DarkSword primitive is
+in the **memory-management / VM path** ("physical and virtual memory
+read/write primitives"), which is where E18 found the first behavioural change
+in the kernelcache and where E22 pinned it to `vm_fault_validate_cs()`.  What
+E29 adds is the negative half: **the fileport / `proc_info` entry point was
+not part of that patch** - it is bit-for-bit the same code in 18.7.1 and
+18.7.8, so the leak the exploit depends on was left untouched by Apple.
+
+### E29.6 - The IPA really carries the new module
+
+A correct source tree says nothing about the bundle that is going onto the
+phone, so the bundle is checked mechanically (`tools/verify_ipa_payload.py`):
+every log literal of the current `OurSword.m` must be present in
+`OurSword.framework/OurSword`, no literal of the pre-E27 module may be there,
+and the scan marker must be materialised as a 64-bit constant.
+
+| artifact | OurSword binary | verdict |
+| --- | --- | --- |
+| `artifacts/ci-43893771268/Dopamine.ipa` | 94 608 B | **STALE** - old oracle literals, `reverse_memmem` |
+| `artifacts/ci-43927748879/Dopamine.ipa` | 94 608 B | **STALE** - old oracle literals, `reverse_memmem` |
+| `artifacts/ci-44082699470/Dopamine.ipa` | 94 400 B | **MATCHES SOURCE** |
+
+The newest CI run (`44082699470`, 55 443 850 bytes) therefore ships the E27/E28
+module: the marker scan, the read-only verification of the neighbour, and no
+name oracle at all.  `DarkSword.framework` is unchanged in all three builds
+(sha256 `8d182204f33e9e85`).
+
+### E29.7 - What E29 proves and what it does not
+
+**Proves:** the exploit's first stage - reading `inp_gencnt` out of the
+`proc_info` copyout buffer - is unaffected between 18.7.1 and 18.7.8 at the
+instruction level, and the buffer offset the module hardcodes (`0x110`) is the
+one every build produces.
+
+**Does not prove:** anything about the physical-OOB acquisition (a device
+property, E23.6), about the GPU firmware, about the PPL stage, or about
+whether the technique still works on 18.7.8.  Only a device run settles that.
+
+### E29.8 - Tooling added in this round
+
+| file | what it does |
+| --- | --- |
+| `tools/socket_info_probe.py` | measures the `proc_info` socket-info layout out of the kernel code and compares builds |
+| `tools/verify_ipa_payload.py` | proves that an IPA carries the current exploit module |
+| `tests/test_socket_info_probe.py` | regression tests for the probe (decoders + real kernelcache) |
+
+Raw output: `socket_info_layout.json` (18.7.1 vs 18.7.8),
+`socket_info_layout_all.json` (all fourteen).
+
 ## Not done (explicitly)
 
 - No exploit has been run, on device or otherwise.  The chain has been run
@@ -2339,19 +2499,26 @@ out of the two source files and fails if they differ
   `DPSupportedRanges` = `18.7.8`-`18.7.8`, `DPExploitType` = `Kernel`,
   `DPExploitRequirements` = `contiguousMapping`), because the Xcode target was
   added in `87bf25b`.  The artifact is ad-hoc signed and needs a personal
-  Apple ID (Sideloadly) before it installs.  The newest run (`43927748879`,
-  55 442 345 bytes, sha256 `0fceb6110678...`) was fetched to
-  `artifacts/ci-43927748879/Dopamine.ipa` and copied to
-  `artifacts/Dopamine.ipa`; its binary advertises
+  Apple ID (Sideloadly) before it installs.  The run `43927748879`
+  (55 442 345 bytes) was fetched to `artifacts/ci-43927748879/Dopamine.ipa` and
+  copied to `artifacts/Dopamine.ipa`; its binary advertises
   *"iOS 15.0 - 18.7.1, 18.7.8, 26.0 - 26.0.1 (A12/A13, PPL)"* and
   *"iOS 15.0 - 18.7.1, 18.7.8 (arm64)"* - the disputed 18.7.2 - 18.7.7
-  window is claimed by nothing.
+  window is claimed by nothing.  The **newest** run (`44082699470`,
+  55 443 850 bytes) was fetched to `artifacts/ci-44082699470/Dopamine.ipa`;
+  `tools/verify_ipa_payload.py` proves that its `OurSword.framework` is the
+  E27/E28 module and not a stale one (E29.6).
 - E26 closed the last *static* hole: every runtime offset the exploit asks
   libjailbreak for is now proven against the real 22H352 image.  E27 closed
   the last *premise* hole on the oracle side: the process-name oracle is
   structurally impossible on XNU 11417 and has been replaced by the socket's
-  own fingerprint.  What remains is not static: the physical-OOB acquisition
-  is a device property, and only a device run can settle it.
+  own fingerprint.  E29 closed the last *unreached* hole: the kernel code
+  behind the `proc_info` copyout - the one place the per-TU census could not
+  look, because those translation units carry no `__FILE__` anchor - is
+  byte-identical between 18.7.1 and 18.7.8, and the buffer offset the module
+  hardcodes is the one every build produces.  What remains is not static: the
+  physical-OOB acquisition is a device property, and only a device run can
+  settle it.
 - No upstream support ranges were widened beyond `18.7.8`.
 - Disassembly-level verification WAS performed (E14, E17): the XNU TUs the
   technique touches are unchanged in *behaviour* between 18.7.1 and 18.7.8

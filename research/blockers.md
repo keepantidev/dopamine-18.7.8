@@ -43,6 +43,16 @@ premise is unverified":
 Neither can be settled offline.  Until the device run passes, B0 remains
 **critical for any "works" claim**.
 
+**What E29 added (2026-11-17).**  The pinned `proc_info` socket-info offset
+`0x110` is no longer a header belief: it is now **measured out of the kernel
+code**, in every local kernelcache - `sizeof(struct socket_fdinfo)` = 0x318,
+the gencnt read from `inpcb+0x78` and written to `socket_info+0xf8`, hence
+**buffer+0x110**, byte-identical between 18.7.1 and 18.7.8 (E29.3).  The
+translation units behind that path carry no `__FILE__` anchor, so no earlier
+experiment could reach them at all.  This closes a *hole in the evidence*, not
+in the exploit: the offset the module hardcodes is the one the target build
+produces.
+
 **What E24 added (2026-11-16).**  The branch of the hypothesis that put the
 break "outside the kernelcache - in the AGX GPU firmware or the device tree"
 is now **ruled out by byte comparison** between the build the community reports
@@ -577,15 +587,45 @@ The device run (next action 1) is what tells us which half actually fails;
 if the failure is a panic on the fault path, this blocker is the one that
 bit.
 
+## B8 - The leak path was unreachable by the census (closed in E29)
+
+The per-TU census (E18) is built on the `__FILE__` anchors that survive in
+the stripped kernelcache, and three translation units that the exploit's first
+stage runs through have **none** in either build: `proc_info.c`,
+`socket_info.c`, `kern_fileport.c`.  Nothing in E17/E18/E22 could look at
+them, so the path that produces the buffer the module reads `inp_gencnt` from
+was - until E29 - the one part of the kernel side that had never been read
+out of the image.
+
+E29 reads it out of the image with `tools/socket_info_probe.py`:
+
+- `sizeof(struct socket_fdinfo)` = **0x318** in all fourteen local
+  kernelcaches (the `mov w2, #SIZE` of the copyout call in
+  `pid_socketinfo()`);
+- the gencnt is read from **`inpcb+0x78`** and written to
+  **`socket_info+0xf8`**, so it lands at **buffer+0x110** - the constant the
+  module hardcodes - in every build;
+- `pid_socketinfo()` is byte-identical in all fourteen; `fill_socketinfo()`
+  differs only in the newest four, by one global that moved `0x50` bytes
+  inside `__DATA_CONST`, and that change lands *after* the target.
+
+So the leak path is **byte-identical between 18.7.1 and 18.7.8**, and Apple's
+own DarkSword patch (CVE-2025-43510 / CVE-2025-43520, both fixed in 18.7.2
+and 26.1) did **not** touch it - it was aimed at the memory-management / VM
+path, exactly where E18 and E22 measured the first behavioural change.
+
+**This blocker is closed.**  It does not close B0: nothing here says the
+technique still works on the device.
+
 ## Recommended next actions
 
 1. **Device run of the diagnostic build** - the only measurement that settles
    which half fails (kernel primitive vs PPL vs GPU heap vs entitlement path).
-   `artifacts/ci-43893771268/Dopamine.ipa` is built, contains `OurSword`, and
-   stops right after root, before any bootstrap write, so it cannot touch the
-   writable volume.  Signing it with a personal Apple ID (Sideloadly) and
-   installing it is the next action, and it is deferred until the user
-   connects the phone.
+   `artifacts/ci-44082699470/Dopamine.ipa` is built, **verified to carry the
+   current exploit module** (E29.6), and stops right after root, before any
+   bootstrap write, so it cannot touch the writable volume.  Signing it with a
+   personal Apple ID (Sideloadly) and installing it is the next action, and it
+   is deferred until the user connects the phone.
 2. ~~**Compare the AGX firmware / DeviceTree** between 18.7.1 and 18.7.6 in
    detail~~ - **done in E24**: AGX code identical (27 bytes of build stamp in
    `__TEXT`, 0 in `__DATA`), AOP code identical (71 bytes of stamps), device
@@ -595,7 +635,8 @@ bit.
 3. **Run `OurSword` on an owned A12 device** and watch for panics (B0).  The
    exploit is in the project and in the artifact; it has never been executed.
    This is now the **only** remaining unexplored place: the kernelcache was
-   swept TU by TU (E17), everything outside it is byte-identical (E24), and
+   swept TU by TU (E17), the leak path it could not reach was measured
+   separately (E29), everything outside it is byte-identical (E24), and
    every offset plus the scan marker is proven on all twelve kernelcaches
    (E26/E27).
 4. If a kernel primitive is viable, extend XPF offsets for 22H352.
