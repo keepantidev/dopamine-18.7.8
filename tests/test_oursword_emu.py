@@ -96,6 +96,27 @@ class TestHarnessHasTeeth(unittest.TestCase):
         self.assertTrue(any("not our rw socket" in msg for msg in chain.logs),
                         chain.logs)
 
+    def test_a_single_foreign_neighbour_is_skipped_and_the_chain_recovers(self):
+        """The probe rejects a candidate whose newer neighbour is foreign and
+        the scan continues with the next candidate."""
+        ok, chain, _ = run_chain(fault="one-foreign")
+        self.assertTrue(ok, "the chain must continue with the next candidate")
+        self.assertTrue(any("not our rw socket" in msg for msg in chain.logs),
+                        chain.logs)
+        self.assertGreater(chain.control_idx, 0,
+                           "the first candidate must have been rejected")
+
+    def test_the_rejected_candidate_leaves_no_wild_filter_pointer(self):
+        """The probe restores the original filter pointer, so the rejected
+        socket stays a normal socket."""
+        ok, chain, emu = run_chain(fault="one-foreign")
+        self.assertTrue(ok)
+        rejected = chain.socket_pcb_ids[0]
+        pcb = emu.inpcbs[0]
+        ptr = emu.kernel.read_u64(pcb + emu_mod.OFF_INPCB_ICMP6FILT)
+        sock = next(s for s in emu.sockets.values() if s.pcb_addr == pcb)
+        self.assertEqual(ptr, sock.filter_addr)
+
 
 class TestSharedHeapScenarios(unittest.TestCase):
     """The kernel heap is shared: the window can show other processes' data."""

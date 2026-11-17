@@ -243,6 +243,80 @@ device tree), three are provably unchanged and the fourth was already swept TU
 by TU (E17).  The runtime physical heap of the target device is the only
 remaining unexplored place, and it needs the device run.
 
+### The oracle is gone, and every runtime offset is proven (E26 + E27)
+
+E26 proved every offset the module asks libjailbreak for against the real
+22H352 image, instruction by instruction (`tools/verify_runtime_offsets.py`):
+`inpcb.pcbinfo` 0x38, `inpcb.socket` 0x40, `socket.so_usecount` 0x254,
+`inpcb.list_next` 0x20, `inpcb.list_prev` 0x28, `inpcb.inp_gencnt` 0x78,
+`inpcbinfo.ipi_gencnt` 0x58, `inpcb.icmp6filt` 0x148, `inpcbinfo.ipi_zone` 0x68,
+`kalloc_type_view.kt_zv.zv_name` 0x10 - each one read out of the kernel's own
+instructions or its own `kalloc_type` table, and cross-checked against
+libjailbreak's hardcoded table (all nine agree).
+
+E27 removed the last *structural* premise: the shipped `DarkSword` finds its
+target socket by scanning the physical window for the **process name**, right
+in front of an ICMPv6 checksum marker of an `inpcb`.  That premise is **false
+on XNU 11417**, and the image says so:
+
+- the kernel's own type table has `site.struct inpcb` with `kt_size` = **888**,
+  which lands in the kalloc size class **1024**;
+- it has **no `site.struct proc` view at all** (`struct proc` is not a typed
+  allocation - the image carries the legacy `proc_task` zone name instead);
+- every size class has its **own** zone (`kalloc_type_zarray[MAX_K_ZONE]`,
+  `osfmk/kern/kalloc.c:518`), so an 888-byte `inpcb` and a `proc` can never
+  share a kernel heap page - the process name can never sit next to an `inpcb`.
+
+What replaces it is the socket's own fingerprint: a fresh ICMPv6 datagram
+socket has `inp->in6p_cksum = -1` and `inp->in6p_hops = -1`
+(`bsd/netinet6/icmp6.c:3322-3323`, `icmp6_dgram_attach()`), which is the eight
+bytes `0x0000ffffffffffff` at `inpcb+0x150`.  The marker is now **proven from
+the kernel binary**, not from a header: the checker finds the
+`strh wX,[xR,#0x154]` / `str wX,[xR,#0x150]` pair on the same base and proves
+the two `-1` values through the preceding `movz`/`movn` pair.
+
+| what | proof | on 22H352 |
+| --- | --- | --- |
+| `inpcb.inp6_cksum` = 0x150, `inpcb.inp6_hops` = 0x154 | `tools/verify_runtime_offsets.py`, instruction decode | 3 + 3 sites |
+| marker `0x0000ffffffffffff` | the two `-1` immediates the kernel itself stores | proven |
+| `inpcb.inp6_icmp6filt` = 0x148 | `icmp6_ctloutput()` | 2 sites |
+| zone table, sizes, per-class zones | `tools/zone_census.py` | 6471 typed views |
+
+The module now scans for that fingerprint instead of for the process name, and
+verifies the candidate **read-only** (the neighbour's `inp_gencnt`, and the
+control `inpcb` derived from `le_prev - list_next`) before a single byte is
+written.
+
+#### The same proof, on all twelve kernelcaches
+
+`tools/verify_runtime_offsets.py` was run against every local kernelcache.
+All twelve are **Darwin 24.6.0** and every check passes - the offsets, the
+`kalloc_type` view, the zone-name walk, and the fresh-socket marker:
+
+| kernelcache | build | Darwin | offsets | marker |
+| --- | --- | --- | --- | --- |
+| `kc_1871.decompressed` | 22H31 (XS 18.7.1) | 24.6.0 | PASS | PASS |
+| `kc_22H31.decompressed` | 22H31 (XR 18.7.1) | 24.6.0 | PASS | PASS |
+| `kc_22H124.decompressed` | 22H124 (18.7.2) | 24.6.0 | PASS | PASS |
+| `kc_22H217.decompressed` | 22H217 (18.7.3) | 24.6.0 | PASS | PASS |
+| `kc_1876.decompressed` | 22H320 (XR 18.7.6) | 24.6.0 | PASS | PASS |
+| `kc_1877.decompressed` | 22H340 (XS 18.7.7) | 24.6.0 | PASS | PASS |
+| `kc_22H340.decompressed` | 22H340 (XR 18.7.7) | 24.6.0 | PASS | PASS |
+| **`kc_1878_xs.decompressed`** | **22H352 (XS 18.7.8 - target)** | 24.6.0 | **PASS** | **PASS** |
+| `kc_22H355.decompressed` | 22H355 (18.7.9) | 24.6.0 | PASS | PASS |
+| `kc_18710.decompressed` | 22H374 (XS 18.7.10) | 24.6.0 | PASS | PASS |
+| `kc_22H384.decompressed` | 22H384 | 24.6.0 | PASS | PASS |
+| `kc_22H390.decompressed` | 22H390 | 24.6.0 | PASS | PASS |
+
+Device families for the nine CRC-attributed files come from E16's check against
+Apple's own IPSW central directory; the last four are attributed by build
+number only.  Raw output: `offset_matrix_e27.json`.
+
+Consequence for the target row: the module's offsets, its scan marker and its
+kernel-base walk are **not** what stands between the port and a working
+jailbreak on 18.7.8.  The remaining unknown is the physical-OOB acquisition -
+a property of the running device, not of the image.
+
 ## Target: iPhone XS (A12, arm64e), iOS 18.7.8 (22H352)
 
 | Type | Available? | Selected |

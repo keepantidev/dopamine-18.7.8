@@ -49,12 +49,16 @@ Three things were done:
    **two pointer-authentication integrity traps** (`brk #0xc472`) added to
    `vm_fault.c` in exactly 18.7.2 and kept afterwards - on the **page-fault**
    path, i.e. the path of the physical-mapping half of the technique.
-5. **Port action**: `ClearSword` and `DarkSword` `DPSupportedRanges` were widened
-   from `15.0-18.7.1` to `15.0-18.7.8`, so the app now treats 18.7.8 as
-   supported and selects `ClearSword` (prio 895).  Our own exploit `OurSword`
-   is a real Xcode target (added in `87bf25b`) and is in the artifact.  The
-   GitHub Actions workflow (`.github/workflows/build-ipa.yml`) builds the IPA;
-   run `43893771268` produced `artifacts/ci-43893771268/Dopamine.ipa`.
+5. **Port action**: `ClearSword` and `DarkSword` `DPSupportedRanges` were
+   split into `15.0-18.7.1` and `18.7.8`, so the app treats 18.7.8 as
+   supported while the disputed `18.7.2 - 18.7.7` window (where the
+   community reports the A12 DarkSword break) stays claimed by nothing.
+   Our own exploit `OurSword` is a real Xcode target (added in `87bf25b`) and
+   is in the artifact, registered for `18.7.8` on `A12` only, at priority 700
+   (below `ClearSword` 895 and `DarkSword` 890).  The GitHub Actions workflow
+   (`.github/workflows/build-ipa.yml`) builds the IPA; run `43927748879`
+   produced `artifacts/ci-43927748879/Dopamine.ipa`, whose binary advertises
+   *"iOS 15.0 - 18.7.1, 18.7.8, 26.0 - 26.0.1 (A12/A13, PPL)"*.
 6. **The trap was executed and the fields were named** (E20): the discriminator
    of a PAC-protected field is clang's own `ptrauth_string_discriminator`
    (SipHash-2-4, constant seed), so the protected fields are recovered from
@@ -194,6 +198,73 @@ stages; the parity checker has five negative tests that re-inject each
 defect and assert it is caught.  This is still a **code** audit - it does not
 move device-level viability.
 
+**Then every runtime offset was proven against the image itself (E26).**
+Until now the offsets `OurSword` asks libjailbreak for at runtime were
+trusted.  `tools/verify_runtime_offsets.py` reads libjailbreak's own table
+out of `BaseBin/libjailbreak/src/info.c` and proves each value **from the
+22H352 kernelcache**:
+
+- the kernelcache stores no absolute pointers - a prelinked object's pointers
+  are `{u32 offset from __TEXT, u32 tag}` - so the `kalloc_type_view` of
+  `struct inpcb` is found by its name slot and confirmed by a code reference;
+  its `+0x10` slot holds the zone name (`kt_zv_zv_name = 0x10`) and
+  `in_pcbinfo_init` stores the view at `inpcbinfo.ipi_zone = 0x68`;
+- the field the exploit corrupts is read out of the kernel's own
+  `icmp6_ctloutput()`: `cmp w8, #0x3a` (IPPROTO_ICMPV6), `cmp w9, #0x12`
+  (ICMP6_FILTER), `ldr x8, [x0, #0x18]` (`so->so_pcb`, that is the inpcb),
+  `ldr x8, [x8, #0x148]` (`inp->in6p_icmp6filt`) - so
+  `inpcb.icmp6filt = 0x148`;
+- seven more offsets come out of the kernel's own instructions
+  (`inpcb.pcbinfo` `0x38`, `inpcb.socket` `0x40`, `socket.so_usecount`
+  `0x254`, `inpcb.list_next` `0x20`, `inpcb.list_prev` `0x28`,
+  `inpcb.inp_gencnt` `0x78`, `inpcbinfo.ipi_gencnt` `0x58`).
+
+Two by-products: `sizeof(struct inpcb)` is **888** in Apple's internal build,
+and the kernel-base walk's premise holds - the zone-name string
+`"site.struct inpcb"` is at `0xfffffff00707d189`, inside the image and 496 KB
+above the Mach-O header at `0xfffffff007004000`.  All nine libjailbreak
+offsets now agree with the image, on **every** local kernelcache of the
+18.7.x line.
+
+**Then the oracle was proven false and removed (E27).**  The shipped
+`DarkSword` finds its target socket by scanning the physical window for the
+**process name**, right in front of an ICMPv6 checksum marker of an `inpcb`.
+On XNU 11417 that adjacency cannot exist, and the image says why
+(`tools/zone_census.py`):
+
+- the kernel's own type table gives `site.struct inpcb` a `kt_size` of
+  **888** -> kalloc size class **1024**;
+- there is **no `site.struct proc` view** in the image (`struct proc` is not a
+  typed allocation - the image carries the legacy `proc_task` zone name);
+- every size class has its **own** zone
+  (`kalloc_type_zarray[MAX_K_ZONE]`, `osfmk/kern/kalloc.c:518`), so an
+  888-byte `inpcb` and a `proc` can never share a kernel heap page.
+
+What replaces it is the socket's own fingerprint: a fresh ICMPv6 datagram
+socket has `inp->in6p_cksum = -1` and `inp->in6p_hops = -1`
+(`bsd/netinet6/icmp6.c:3322-3323`), i.e. the eight bytes
+`0x0000ffffffffffff` at `inpcb+0x150`.  `tools/verify_runtime_offsets.py`
+proves this **from the kernel binary** - it pairs the `strh wX,[xR,#0x154]`
+with the `str wX,[xR,#0x150]` on the same base and proves both `-1` values
+through the preceding `movz`/`movn` pair.
+
+`OurSword.m` was changed accordingly: the scan looks for that fingerprint
+instead of the process name, and the candidate is verified **read-only**
+before anything irreversible is written (the neighbour's `inp_gencnt` must be
+the `rwSocket`'s, and the control `inpcb` derived from `le_prev - list_next`
+must be the one the scan found).
+
+The whole proof was re-run against **all twelve** local kernelcaches (18.7.1,
+18.7.2, 18.7.3, 18.7.6, 18.7.7, **18.7.8**, 18.7.9, 18.7.10, 22H384, 22H390 -
+all Darwin 24.6.0): every offset, the `kalloc_type` view, the zone-name walk
+and the fresh-socket marker **pass on all twelve**
+(`offset_matrix_e27.json`).
+
+Consequence: **one** premise is left, not two.  The physical-OOB acquisition
+- the IOSurface page must come back to the kernel heap while the copy is in
+flight - is a property of the running device.  Everything the module reads out
+of the kernel is proven against twelve images, including the target's.
+
 ## What is here
 
 | Path | Purpose |
@@ -246,6 +317,7 @@ move device-level viability.
 | `tools/pac_trap_sim.py` | Executes the kernel's real PAC-check bytes; shows `brk #0xc472` vs continue |
 | `tools/pmap_auth_sites.py` | The authenticated reads of one signed field, per function, diffed per build (pins a hardening to a release) |
 | `tools/verify_runtime_offsets.py` | Proves libjailbreak's runtime offsets against a kernelcache, by data and by instruction (E26) |
+| `tools/zone_census.py` | Reads the kernel's own `kalloc_type` table out of a kernelcache: every typed struct, its size class and its zone (E27) |
 | `.github/workflows/build-ipa.yml` | CI: builds `Dopamine.ipa` (macOS runner) |
 | `tests/` | Unit tests for the tools |
 

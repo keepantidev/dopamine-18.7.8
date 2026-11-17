@@ -68,6 +68,46 @@ class TestInstructionDecoders(unittest.TestCase):
         # str w0, [x0, #0x68] is not the 64-bit store the tool looks for
         self.assertIsNone(vro._str_imm(0xB9003680))
 
+    def test_compare_immediate(self):
+        # fffffff00822c2b0: cmp w8, #0x3a   (IPPROTO_ICMPV6)
+        # fffffff00822c2d4: cmp w9, #0x12   (ICMP6_FILTER)
+        self.assertEqual(vro._cmp_imm(0x7100E91F), (8, 0x3A))
+        self.assertEqual(vro._cmp_imm(0x7100493F), (9, 0x12))
+
+    def test_compare_ignores_a_real_subtraction(self):
+        # subs w0, w1, #0x3a is not a compare
+        self.assertIsNone(vro._cmp_imm(0x7100E91E))
+
+    def test_compare_ignores_other_instructions(self):
+        self.assertIsNone(vro._cmp_imm(0xF9402E68))
+        self.assertIsNone(vro._cmp_imm(0xD3400000))
+
+    def test_store_word_is_scaled_by_four(self):
+        # fffffff00822c6cc: str  w8, [x19, #0x150]
+        self.assertEqual(vro._strw_imm(0xB9015268), (8, 19, 0x150))
+
+    def test_store_halfword_is_scaled_by_two(self):
+        # fffffff00822c6c4: strh w8, [x19, #0x154]
+        self.assertEqual(vro._strh_imm(0x7902AA68), (8, 19, 0x154))
+
+    def test_store_halfword_ignores_the_word_form(self):
+        self.assertIsNone(vro._strh_imm(0xB9015268))
+
+    def test_move_immediate_reads_the_32bit_form(self):
+        # fffffff00822c6c0: movz w8, #0xffff     -> 0x0000ffff
+        # fffffff00822c6c8: movn w8, #0           -> 0xffffffff
+        # fffffff00822c6b8: movz w8, #0x3a
+        self.assertEqual(vro._mov_imm32(0x529FFFE8), (8, 0xFFFF))
+        self.assertEqual(vro._mov_imm32(0x12800008), (8, 0xFFFFFFFF))
+        self.assertEqual(vro._mov_imm32(0x52800748), (8, 0x3A))
+
+    def test_move_immediate_ignores_the_64bit_form(self):
+        self.assertIsNone(vro._mov_imm32(0xD2800008))
+
+    def test_move_immediate_ignores_other_instructions(self):
+        self.assertIsNone(vro._mov_imm32(0xF9003E88))
+        self.assertIsNone(vro._mov_imm32(0xB9015268))
+
 
 class TestKernelCacheReader(unittest.TestCase):
     """The Mach-O reader must translate between file offsets and vmaddrs."""
@@ -213,8 +253,17 @@ class TestRealKernel(unittest.TestCase):
                 proven[c["check"][len("instruction_proves_"):]] = c["detail"]
         for field in ("inpcb_pcbinfo", "inpcb_socket", "socket_so_usecount",
                       "inpcb_list_next", "inpcb_list_prev",
-                      "inpcb_inp_gencnt", "inpcbinfo_ipi_gencnt"):
+                      "inpcb_inp_gencnt", "inpcbinfo_ipi_gencnt",
+                      "inpcb_icmp6filt", "inpcb_inp6_cksum", "inpcb_inp6_hops"):
             self.assertIn(field, proven)
+
+    def test_the_fresh_socket_marker_is_proven(self):
+        path = Path(os.environ["DOPAMINE_KERNELCACHE"])
+        kc = vro.KernelCache(path)
+        table = vro.parse_libjailbreak_offsets(INFO_C, "24.6.0")
+        checks = {c["check"]: c for c in vro.check_kernel(kc, table)}
+        marker = checks["fresh_socket_marker_is_0000ffffffffffff"]
+        self.assertTrue(marker["ok"], marker["detail"])
 
 
 if __name__ == "__main__":

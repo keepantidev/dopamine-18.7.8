@@ -112,6 +112,18 @@ def verify(oursword_m: Path = OURSWORD_M,
     ):
         add(label, token in src)
 
+    # --- 1b. E27: the inpcb is located by its own fingerprint, not by the
+    #        name of our process (the process name lives in another zone on
+    #        XNU 11417, so the name oracle has no structural guarantee)
+    add("the module does not look up its own executable name",
+        "_NSGetExecutablePath" not in src and "executableName" not in src)
+    add("the module scans for the fresh-ICMPv6-socket marker",
+        "freshIcmp6SocketMarker" in src and
+        re.search(r"memmem\([^;]*freshIcmp6SocketMarker", src, re.S) is not None)
+    add("the neighbour is verified before the corruption is written",
+        "corrupt_socket_pair" in src and "probeGencnt" in src and
+        "originalFilter" in src)
+
     # --- 2. koffsetof fields must exist in info.h ---
     info_fields = _info_h_fields(info_src)
     used = _koffsetof_fields(src)

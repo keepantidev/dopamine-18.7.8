@@ -32,13 +32,13 @@ all behave as the exploit expects.  The list geometry the exploit relies on
 `LIST_INSERT_HEAD`, and the harness is shown to fail on four injected faults.
 
 This narrows B0 from "the chain is a sketch" to "the chain is **internally
-consistent and offset-correct on the real image**, but its two premises are
-unverified":
+consistent and offset-correct on the real image**, but its physical-OOB
+premise is unverified":
 
 1. the physical-OOB acquisition (the IOSurface page must come back to the
-   kernel heap while the copy is in flight) - a device property;
-2. the oracle (why the process name sits next to the `inpcb` in kernel
-   memory) - undocumented.
+   kernel heap while the copy is in flight) - a device property.
+
+(E27 removed the second premise - the oracle - entirely; see below.)
 
 Neither can be settled offline.  Until the device run passes, B0 remains
 **critical for any "works" claim**.
@@ -106,7 +106,10 @@ that stores it (`in_pcbinfo_init`) proves `inpcbinfo.ipi_zone = 0x68`, and
 seven further offsets are read out of the kernel's own instructions
 (`inpcb.pcbinfo` `0x38`, `inpcb.socket` `0x40`, `socket.so_usecount` `0x254`,
 `inpcb.list_next` `0x20`, `inpcb.list_prev` `0x28`, `inpcb.inp_gencnt` `0x78`,
-`inpcbinfo.ipi_gencnt` `0x58`).
+`inpcbinfo.ipi_gencnt` `0x58`) - plus the field the exploit actually
+corrupts, `inpcb.icmp6filt` `0x148`, read out of the kernel's own
+`icmp6_ctloutput()` (`ldr x8, [x0, #0x18]` = `so->so_pcb`, then
+`ldr x8, [x8, #0x148]`).
 
 Two by-products: `sizeof(struct inpcb)` is **888** in Apple's internal build,
 and the kernel-base walk's premise holds - the zone-name string
@@ -115,6 +118,44 @@ above the Mach-O header at `0xfffffff007004000`.
 
 B0 is **not** moved by this: it is a static proof about one binary.  The two
 device-dependent premises are exactly what is left.
+
+**What E27 added (2026-11-17).**  The second premise was **false**, and the
+image says so.  The shipped `DarkSword` finds its target socket by scanning
+the physical window for the **process name**, immediately in front of an ICMPv6
+checksum marker of an `inpcb`.  On XNU 11417 that adjacency cannot exist:
+
+- the kernel's own `kalloc_type` table gives `site.struct inpcb` a
+  `kt_size` of **888** -> kalloc size class **1024**;
+- there is **no `site.struct proc` view** in the image (`struct proc` is not a
+  typed allocation; the image carries the legacy `proc_task` zone name at
+  offset `0x48307`);
+- every size class has its **own** zone (`kalloc_type_zarray[MAX_K_ZONE]`,
+  `osfmk/kern/kalloc.c:518`), so an 888-byte `inpcb` and a `proc` can never
+  share a kernel heap page.
+
+What replaces it is the socket's own fingerprint.  A fresh ICMPv6 datagram
+socket has `inp->in6p_cksum = -1` and `inp->in6p_hops = -1`
+(`bsd/netinet6/icmp6.c:3322-3323`, `icmp6_dgram_attach()`), i.e. the eight
+bytes `0x0000ffffffffffff` at `inpcb+0x150`.  `tools/verify_runtime_offsets.py`
+proves this from the **kernel binary** - it pairs the `strh wX,[xR,#0x154]`
+with the `str wX,[xR,#0x150]` on the same base and proves both `-1` values
+through the preceding `movz`/`movn` pair.
+
+The module was changed accordingly: the scan looks for that fingerprint, and
+the candidate is verified **read-only** before anything irreversible happens
+(the neighbour's `inp_gencnt` must be the `rwSocket`'s, and the control
+`inpcb` derived from `le_prev - list_next` must be the one the scan found).
+
+The proof was then re-run against **all twelve** local kernelcaches
+(18.7.1 / 18.7.2 / 18.7.3 / 18.7.6 / 18.7.7 / **18.7.8** / 18.7.9 / 18.7.10
+and 22H384 / 22H390, all Darwin 24.6.0): every offset, the `kalloc_type` view,
+the zone-name walk and the fresh-socket marker **pass on all twelve**
+(`offset_matrix_e27.json`).
+
+So B0 now has **one** open premise, not two: the physical-OOB acquisition.
+Everything the module reads out of the kernel is proven; what it cannot be
+proved without a device is whether the IOSurface page comes back to the kernel
+heap while the copy is in flight.
 
 ## B1 - No *upstream* kernel exploit for iOS 18.7.8 (22H352) on A12
 
@@ -554,7 +595,9 @@ bit.
 3. **Run `OurSword` on an owned A12 device** and watch for panics (B0).  The
    exploit is in the project and in the artifact; it has never been executed.
    This is now the **only** remaining unexplored place: the kernelcache was
-   swept TU by TU (E17), and everything outside it is byte-identical (E24).
+   swept TU by TU (E17), everything outside it is byte-identical (E24), and
+   every offset plus the scan marker is proven on all twelve kernelcaches
+   (E26/E27).
 4. If a kernel primitive is viable, extend XPF offsets for 22H352.
 5. Only after BUILD/DEVICE verification, consider treating the support data as
    real.

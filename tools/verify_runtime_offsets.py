@@ -69,13 +69,17 @@ CODE_SEGMENTS = ("__TEXT", "__PRELINK_TEXT", "__TEXT_EXEC")
 KC_PTR_TAG_ZV_NAME = 0x00200000
 KC_PTR_TAG_SIGNATURE = 0x00600000
 
+# socket option level / name of the ICMPv6 filter
+IPPROTO_ICMPV6 = 58
+ICMP6_FILTER = 18
+
 # what libjailbreak claims for Darwin 24.6.0 (iOS 18.7.x)
 EXPECTED = {
     "inpcb.list_next": 0x20,
     "inpcb.list_prev": 0x28,
     "inpcb.pcbinfo": 0x38,
     "inpcb.socket": 0x40,
-    "inpcb.inp_icmp6filt": 0x148,
+    "inpcb.icmp6filt": 0x148,
     "inpcb.inp6_cksum": 0x150,
     "inpcbinfo.ipi_zone": 0x68,
     "kalloc_type_view.kt_zv_zv_name": 0x10,
@@ -182,6 +186,12 @@ class KernelCache:
         if idx < 0:
             return ""
         return self.cstring_at_off(idx, 64)
+
+    def darwin_version(self) -> str:
+        """The Darwin version the kernel runs ('24.6.0' for iOS 18.7.x)."""
+        banner = self.kernel_version()
+        rest = banner[len("Darwin Kernel Version "):]
+        return rest.split(":")[0].strip()
 
     def find_bytes(self, needle: bytes) -> List[int]:
         out: List[int] = []
@@ -382,11 +392,52 @@ def _ldrs_imm(insn: int) -> Optional[Tuple[int, int, int]]:
     return None
 
 
+def _cmp_imm(insn: int) -> Optional[Tuple[int, int]]:
+    """CMP (immediate, 32-bit) -> (rn, imm12), or None."""
+    if (insn & 0x7F800000) != 0x71000000:
+        return None
+    if (insn & 0x1F) != 0x1F:          # SUBS with a real destination
+        return None
+    return ((insn >> 5) & 0x1F, (insn >> 10) & 0xFFF)
+
+
 def _strs_imm(insn: int) -> Optional[Tuple[int, int, int]]:
     """STR (unsigned offset, 64-bit) -> (rt, rn, byte displacement)."""
     if (insn & 0xFFC00000) != 0xF9000000:
         return None
     return (insn & 0x1F, (insn >> 5) & 0x1F, ((insn >> 10) & 0xFFF) * 8)
+
+
+def _strw_imm(insn: int) -> Optional[Tuple[int, int, int]]:
+    """STR (unsigned offset, 32-bit) -> (rt, rn, byte displacement)."""
+    if (insn & 0xFFC00000) != 0xB9000000:
+        return None
+    return (insn & 0x1F, (insn >> 5) & 0x1F, ((insn >> 10) & 0xFFF) * 4)
+
+
+def _strh_imm(insn: int) -> Optional[Tuple[int, int, int]]:
+    """STRH (unsigned offset, 16-bit) -> (rt, rn, byte displacement)."""
+    if (insn & 0xFFC00000) != 0x79000000:
+        return None
+    return (insn & 0x1F, (insn >> 5) & 0x1F, ((insn >> 10) & 0xFFF) * 2)
+
+
+def _mov_imm32(insn: int) -> Optional[Tuple[int, int]]:
+    """MOVZ/MOVN (32-bit) -> (rd, value), or None.
+
+    The 32-bit form has no immr: the shift comes from the hw bit, so a
+    `movz w8, #0xffff` really is 0x0000ffff and `movn w8, #0` is -1.
+    """
+    if insn & 0x80000000:
+        return None                              # 64-bit form
+    imm16 = (insn >> 5) & 0xFFFF
+    shift = 16 if (insn >> 22) & 1 else 0
+    if (insn & 0x7F800000) == 0x52800000:       # MOVZ
+        return (insn & 0x1F, (imm16 << shift) & 0xFFFFFFFF)
+    if (insn & 0x7F800000) == 0x12800000:       # MOVN
+        raw = (imm16 << shift) & 0xFFFFFFFF
+        return (insn & 0x1F, (~raw) & 0xFFFFFFFF)
+    return None
 
 
 def _add_imm_bytes(insn: int) -> Optional[Tuple[int, int, int]]:
@@ -398,10 +449,10 @@ def _add_imm_bytes(insn: int) -> Optional[Tuple[int, int, int]]:
     return (insn & 0x1F, (insn >> 5) & 0x1F, imm12 << shift)
 
 
-def scan_struct_facts(kc: KernelCache) -> Dict[str, List[int]]:
+def scan_struct_facts(kc: KernelCache) -> Dict[str, List[Tuple[int, int]]]:
     """Prove struct offsets from the kernel's own instructions.
 
-    Three instruction shapes carry the offsets the exploit depends on:
+    Four instruction shapes carry the offsets the exploit depends on:
 
       * ``ldr xG, [xP, #0x58] ; add xG, xG, #1 ; str xG, [xI, #0x78]``
         -> ``inpcbinfo.ipi_gencnt`` is at 0x58 and ``inpcb.inp_gencnt`` at 0x78
@@ -412,11 +463,19 @@ def scan_struct_facts(kc: KernelCache) -> Dict[str, List[int]]:
         -> the LIST_ENTRY of an inpcb has ``le_next`` at 0x20 and ``le_prev``
            at 0x28 (that is ``LIST_INSERT_HEAD`` storing ``&elm->le_next``
            into the older element's ``le_prev``)
-    """
-    facts: Dict[str, List[int]] = {}
+      * ``ldr xA, [x0, #0x18]`` (the socket's ``so_pcb``, which *is* the
+        inpcb) followed by ``ldr xA, [xA, #0x148]`` inside the handler that
+        compares the option level with 58 (``IPPROTO_ICMPV6``) and the option
+        name with 18 (``ICMP6_FILTER``)
+        -> ``inpcb.icmp6filt`` is at 0x148
 
-    def note(key: str, addr: int) -> None:
-        facts.setdefault(key, []).append(addr)
+    Every entry is ``(address, offset)``: the offset is the one the kernel's
+    own instruction carries, not an expectation.
+    """
+    facts: Dict[str, List[Tuple[int, int]]] = {}
+
+    def note(key: str, addr: int, offset: int) -> None:
+        facts.setdefault(key, []).append((addr, offset))
 
     for seg in kc.segments:
         if seg.name not in CODE_SEGMENTS:
@@ -440,8 +499,8 @@ def scan_struct_facts(kc: KernelCache) -> Dict[str, List[int]]:
                     for m in range(k + 1, k + 4):
                         st = _strs_imm(int(words[i + m]))
                         if st is not None and st[0] == reg and st[2] == 0x78:
-                            note("inpcbinfo.ipi_gencnt", base + (i + k) * 4)
-                            note("inpcb.inp_gencnt", base + (i + m) * 4)
+                            note("inpcbinfo.ipi_gencnt", base + (i + k) * 4, 0x58)
+                            note("inpcb.inp_gencnt", base + (i + m) * 4, 0x78)
 
             # --- pcbinfo / socket / usecount ----------------------------------
             if (w & 0xFFC00000) == 0xA9400000 and _ldp_imm(w) == 0x38:
@@ -452,9 +511,9 @@ def scan_struct_facts(kc: KernelCache) -> Dict[str, List[int]]:
                     if ldr2 is None:
                         continue
                     if ldr2[2] == 0x254 and ldr2[1] == rt2:
-                        note("inpcb.pcbinfo", base + i * 4)
-                        note("inpcb.socket", base + i * 4)
-                        note("socket.so_usecount", base + (i + k) * 4)
+                        note("inpcb.pcbinfo", base + i * 4, 0x38)
+                        note("inpcb.socket", base + i * 4, 0x40)
+                        note("socket.so_usecount", base + (i + k) * 4, 0x254)
                         break
 
             # --- list entry ---------------------------------------------------
@@ -464,8 +523,79 @@ def scan_struct_facts(kc: KernelCache) -> Dict[str, List[int]]:
                 for k in range(1, 9):
                     st = _strs_imm(int(words[i + k]))
                     if st is not None and st[0] == reg and st[2] == 0x28:
-                        note("inpcb.list_next", base + i * 4)
-                        note("inpcb.list_prev", base + (i + k) * 4)
+                        note("inpcb.list_next", base + i * 4, 0x20)
+                        note("inpcb.list_prev", base + (i + k) * 4, 0x28)
+                        break
+
+            # --- the ICMP6_FILTER handler's filter pointer --------------------
+            # icmp6_ctloutput() reads the inpcb with sotoinpcb(so), that is
+            # so->so_pcb at struct socket + 0x18, and then loads
+            # inp->in6p_icmp6filt from it.  The handler is recognised by the
+            # two compares it makes on the socket option: level 58
+            # (IPPROTO_ICMPV6) and name 18 (ICMP6_FILTER).
+            if ldr is not None and ldr[0] == ldr[1] and ldr[2] != 0:
+                reg = ldr[0]
+                pcb_load = False
+                has_level = False
+                has_name = False
+                for k in range(1, 49):
+                    if i - k < 0:
+                        break
+                    w2 = int(words[i - k])
+                    l2 = _ldrs_imm(w2)
+                    if l2 is not None and l2[0] == reg and l2[1] == 0 and l2[2] == 0x18:
+                        pcb_load = True
+                    cmp_ = _cmp_imm(w2)
+                    if cmp_ is not None:
+                        if cmp_[1] == IPPROTO_ICMPV6:
+                            has_level = True
+                        elif cmp_[1] == ICMP6_FILTER:
+                            has_name = True
+                if pcb_load and has_level and has_name:
+                    note("inpcb.icmp6filt", base + i * 4, ldr[2])
+
+            # --- the fingerprint of a fresh ICMPv6 datagram socket -----------
+            # bsd/netinet6/icmp6.c, icmp6_dgram_attach():
+            #
+            #     inp->in6p_hops = -1;    /* use kernel default */
+            #     inp->in6p_cksum = -1;
+            #
+            # The exploit scans the physical window for the eight bytes those
+            # two fields form: cksum (4 bytes of -1) at 0x150 followed by
+            # hops (2 bytes of -1) at 0x154, i.e. 0x0000ffffffffffff.
+            # Both stores have to write the very same struct, and each has to
+            # write a -1 - otherwise the marker is not the one the exploit
+            # scans for.
+            def _holds(words: memoryview, at: int, rt: int,
+                       want: int, mask: int) -> bool:
+                """Was `rt` loaded with `want & mask` shortly before `at`?"""
+                for back in range(1, 25):
+                    b = at - back
+                    if b < 0:
+                        return False
+                    mv = _mov_imm32(int(words[b]))
+                    if mv is not None and mv[0] == rt and (mv[1] & mask) == want:
+                        return True
+                return False
+
+            half = _strh_imm(w)
+            if half is not None and half[2] == 0x154:          # inp6_hops
+                h_rt, h_rn = half[0], half[1]
+                for direction in (1, -1):
+                    for k in range(1, 13):
+                        j = i + direction * k
+                        if j < 0 or j >= n:
+                            break
+                        full = _strw_imm(int(words[j]))
+                        if full is None:
+                            continue
+                        if full[0] != h_rt or full[1] != h_rn or full[2] != 0x150:
+                            continue
+                        hops_ok = _holds(words, i, h_rt, 0xFFFF, 0xFFFF)
+                        cksum_ok = _holds(words, j, h_rt, 0xFFFFFFFF, 0xFFFFFFFF)
+                        if hops_ok and cksum_ok:
+                            note("inpcb.inp6_cksum", base + j * 4, 0x150)
+                            note("inpcb.inp6_hops", base + i * 4, 0x154)
                         break
     return facts
 
@@ -649,19 +779,44 @@ def check_kernel(kc: KernelCache, libjailbreak: Dict[str, int]) -> List[Dict[str
     for key, value in (("inpcb.pcbinfo", 0x38), ("inpcb.socket", 0x40),
                        ("socket.so_usecount", 0x254), ("inpcb.list_next", 0x20),
                        ("inpcb.list_prev", 0x28), ("inpcb.inp_gencnt", 0x78),
-                       ("inpcbinfo.ipi_gencnt", 0x58)):
+                       ("inpcbinfo.ipi_gencnt", 0x58),
+                       ("inpcb.icmp6filt", 0x148),
+                       ("inpcb.inp6_cksum", 0x150),
+                       ("inpcb.inp6_hops", 0x154)):
         hits = facts.get(key, [])
-        add("instruction_proves_%s" % key.replace(".", "_"), bool(hits),
+        derived = sorted({v for _a, v in hits})
+        add("instruction_proves_%s" % key.replace(".", "_"),
+            bool(hits) and derived == [value],
             "%s = %#x, %d matching instruction site(s)%s"
             % (key, value, len(hits),
-               " (e.g. %016x)" % hits[0] if hits else ""))
-        if hits:
+               " (e.g. %016x)" % hits[0][0] if hits else "")
+            + ("" if derived == [value] else
+               " - the kernel says %s" % ", ".join(hex(v) for v in derived)))
+        if hits and derived == [value]:
             proven[key] = value
+
+    # the fingerprint the exploit scans the physical window for: the two
+    # fields the kernel initialises with -1 form the eight bytes
+    # 0x0000ffffffffffff (the upper half is the zeroed ifindex of an
+    # unbound socket).
+    cksum = proven.get("inpcb.inp6_cksum")
+    hops = proven.get("inpcb.inp6_hops")
+    marker = None
+    if cksum is not None and hops is not None and hops == cksum + 4:
+        window = bytearray(8)
+        window[0:4] = b"\xff" * 4          # inp6_cksum = -1
+        window[4:6] = b"\xff" * 2          # inp6_hops  = -1
+        marker = struct.unpack("<Q", bytes(window))[0]
+    add("fresh_socket_marker_is_0000ffffffffffff",
+        marker == 0x0000FFFFFFFFFFFF,
+        "cksum at %#x and hops at %#x give the marker %#018x"
+        % (cksum or 0, hops or 0, marker or 0))
 
     # cross-check against the table libjailbreak hands to the exploit
     if libjailbreak:
         for field in ("inpcb.pcbinfo", "inpcb.socket", "socket.so_usecount",
                       "inpcb.list_next", "inpcb.list_prev",
+                      "inpcb.icmp6filt", "inpcb.inp6_cksum",
                       "inpcbinfo.ipi_zone", "kalloc_type_view.kt_zv_zv_name"):
             claimed = libjailbreak.get(LIBAILBREAK_KEY.get(field, field))
             actual = proven.get(field)
@@ -688,14 +843,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     repo = Path(__file__).resolve().parent.parent
     info_c = Path(args.libjailbreak_info) if args.libjailbreak_info \
         else repo / "BaseBin" / "libjailbreak" / "src" / "info.c"
-    libjailbreak: Dict[str, int] = {}
-    if info_c.exists():
-        libjailbreak = parse_libjailbreak_offsets(info_c, "24.6.0")
 
     report = []
     failed = 0
     for kpath in args.kernel:
         kc = KernelCache(Path(kpath))
+        # libjailbreak keys its table on the Darwin version of the device
+        darwin = kc.darwin_version() or "24.6.0"
+        libjailbreak: Dict[str, int] = {}
+        if info_c.exists():
+            libjailbreak = parse_libjailbreak_offsets(info_c, darwin)
         checks = check_kernel(kc, libjailbreak)
         ok = all(c["ok"] for c in checks)
         failed += 0 if ok else 1

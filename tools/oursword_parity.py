@@ -247,36 +247,62 @@ def parity_checks(oursword_m: Path = OURSWORD_M,
 
     # --- 2. chain data flow ----------------------------------------------
     ours_find = _function_body(ours, "find_and_corrupt_socket")
+    ours_corrupt = _function_body(ours, "corrupt_socket_pair")
     theirs_find = _function_body(theirs, "find_and_corrupt_socket")
     if not ours_find:
         add("OurSword defines find_and_corrupt_socket", False)
         return checks
     add("DarkSword reference defines find_and_corrupt_socket", bool(theirs_find))
+    add("OurSword defines corrupt_socket_pair", bool(ours_corrupt))
+    # the scan and the corruption now live in two functions
+    ours_chain = ours_find + "\n" + ours_corrupt
 
     add("inpcb base derived from the filter marker (filter_offset - (icmp6filt + 8))",
         re.search(r"=\s*\w+\s*-\s*\(\s*\w*Icmp6filtOff\s*\+\s*0x8\s*\)",
                   ours_find) is not None)
     add("neighbour inpcb derived from list_prev - list_next",
-        re.search(r"inpcbListPrevOff\)\s*-\s*inpcbListNextOff", ours_find) is not None)
+        re.search(r"inpcbListPrevOff\)\s*-\s*inpcbListNextOff", ours_chain) is not None)
     add("neighbour inpcb derivation identical to reference",
         re.search(r"koffsetof\(inpcb, list_prev\)\)\s*-\s*koffsetof\(inpcb, list_next\)",
                   theirs_find) is not None)
-    add("marker located with a backward search (reverse_memmem)",
-        "reverse_memmem" in ours_find and "reverse_memmem" in theirs_find)
+    add("the scan looks for the fresh-socket marker itself (E27)",
+        re.search(r"memmem\([^;]*freshIcmp6SocketMarker", ours_find) is not None)
+    add("the process name is not used as an oracle any more (E27)",
+        "executableName" not in ours and "_NSGetExecutablePath" not in ours and
+        "reverse_memmem" not in ours)
+    add("the reference still uses the process name (documented divergence)",
+        "reverse_memmem" in theirs_find)
     add("control filter repointed at neighbour + icmp6filt",
-        re.search(r"=\s*inpListNextPointer\s*\+\s*\w*Icmp6filtOff\s*;", ours_find) is not None)
+        re.search(r"=\s*neighbourPcb\s*\+\s*\w*Icmp6filtOff\s*;", ours_chain) is not None)
     add("the 8 bytes after the repointed filter are zeroed",
-        re.search(r"\w*Icmp6filtOff\s*\+\s*8\)\s*=\s*0\s*;", ours_find) is not None)
+        re.search(r"\w*Icmp6filtOff\s*\+\s*8\)\s*=\s*0\s*;", ours_chain) is not None)
     add("the repointed filter is verified by re-reading the window",
-        re.search(r"newFilter\s*==\s*inpListNextPointer\s*\+\s*\w*Icmp6filtOff", ours_find) is not None)
+        re.search(r"oob_write_field\s*\([^;]*neighbourPcb\s*\+\s*\w*Icmp6filtOff\s*\)",
+                  ours_chain, re.S) is not None)
     add("read/write socket is the one after the control socket",
-        "socketPorts[controlSocketIdx + 1]" in ours_find)
-    add("control socket is validated by the non -1 marker check",
-        re.search(r"marker\s*!=\s*0xffffffffffffffff", ours_find) is not None)
+        "socketPorts[controlSocketIdx + 1]" in ours_chain)
+    add("control socket is validated by the -1 marker check",
+        re.search(r"marker\s*[!=]=\s*0xffffffffffffffff", ours_chain) is not None)
     add("gencnt of the found inpcb is matched against the sprayed list",
         "socketPcbIds" in ours_find and "targetInpGencnt" in ours_find)
     add("the last sprayed socket is rejected (no newer neighbour)",
         re.search(r"candidateIdx\s*\+\s*1\s*>=\s*socketPcbIds\.count", ours_find) is not None)
+
+    # --- 2b. the neighbour probe (E27) ------------------------------------
+    probe_at = ours_corrupt.find("neighbourPcb + INPCB_GENCNT_OFF")
+    corrupt_at = ours_corrupt.find("neighbourPcb + inpcbIcmp6filtOff")
+    add("the neighbour is probed read-only before anything is corrupted",
+        probe_at != -1 and corrupt_at != -1 and probe_at < corrupt_at,
+        f"probe@{probe_at} corrupt@{corrupt_at}")
+    add("the probe reads the neighbour's inp_gencnt through getsockopt",
+        re.search(r"getsockopt\s*\(\s*sock\s*,", ours_corrupt) is not None and
+        "probeGencnt" in ours_corrupt)
+    add("a rejected probe restores the original filter pointer",
+        "originalFilter" in ours_corrupt and
+        re.search(r"=\s*originalFilter\s*;", ours_corrupt) is not None)
+    add("a rejected candidate does not stop the scan",
+        "rejectedGencnts" in ours_find and
+        re.search(r"\[rejectedGencnts\s+addObject", ours_find) is not None)
 
     # --- 3. kernel field access ------------------------------------------
     ours_read = set(_kernel_fields(ours, "early_kread64"))
@@ -355,14 +381,19 @@ def parity_checks(oursword_m: Path = OURSWORD_M,
     # --- 6. the scan rule (E25) -----------------------------------------
     condition, loop_body = _scan_loop(ours_find)
     add("marker scan is bounded by OOB_SIZE", "OOB_SIZE" in condition, condition)
-    add("marker scan keeps scanning after a name hit without a marker",
+    add("marker scan is not bounded by the oracle name",
+        "executableName" not in condition,
+        f"condition={condition!r}" if "executableName" in condition else "")
+    # the E25 bug class: the loop must not stop at the first hit
+    add("the scan condition does not stop at the first hit",
+        "marker !=" not in condition and "marker ==" not in condition and
         "found" not in condition,
-        f"condition={condition!r}" if "found" in condition else "")
-    add("marker scan resumes at the next occurrence of the oracle",
-        re.search(r"searchStartIdx\s*=\s*\w*[Ff]ound\w*\s*\+\s*1", loop_body) is not None
-        or re.search(r"searchStartIdx\s*=\s*\w*[Ff]ound\w*\s*\+\s*1\s*;", loop_body) is not None)
+        f"condition={condition!r}")
+    add("marker scan resumes at the next occurrence of the marker",
+        re.search(r"searchStartIdx\s*=\s*\w*[Mm]arker\w*\s*\+\s*1", loop_body) is not None
+        or re.search(r"searchStartIdx\s*=\s*\w*[Mm]arker\w*\s*\+\s*1\s*;", loop_body) is not None)
     add("marker scan stops when no occurrence is left",
-        re.search(r"if\s*\(\s*!\s*found\s*\)\s*\{?\s*break", loop_body) is not None)
+        re.search(r"if\s*\(\s*!\s*marker\s*\)\s*\{?\s*break", loop_body) is not None)
     ref_step = re.search(r"searchStartIdx\s*\+=\s*(0[xX][0-9a-fA-F]+|\d+)\s*;\s*\}\s*while\s*\(([^)]*)\)",
                          theirs_find)
     add("reference scan rule recorded (DarkSword stops at the first name hit)",
@@ -400,6 +431,13 @@ def parity_checks(oursword_m: Path = OURSWORD_M,
         "list neighbour is not our rw socket" in emu_src)
     add("the emulator models a foreign oracle in the heap",
         "_plant_foreign_oracle" in emu_src)
+    add("the emulator models the read-only neighbour probe",
+        "neighbour + OFF_INPCB_GENCNT" in emu_src and "_oob_write_until" in emu_src)
+    chain_src = emu_src.split("class Chain")[1] if "class Chain" in emu_src else ""
+    scan_src = chain_src.split("def find_and_corrupt_socket")[1][:4000] \
+        if "def find_and_corrupt_socket" in chain_src else ""
+    add("the emulator scans for the marker, not for the process name",
+        "executable_name" not in scan_src)
 
     return checks
 

@@ -1917,11 +1917,13 @@ $ python tools/verify_runtime_offsets.py --kernel kc_1878_xs.decompressed
   [PASS] instruction_proves_inpcb_list_prev inpcb.list_prev = 0x28, 9 matching instruction site(s) (e.g. fffffff007fdb9d4)
   [PASS] instruction_proves_inpcb_inp_gencnt inpcb.inp_gencnt = 0x78, 4 matching instruction site(s) (e.g. fffffff00818078c)
   [PASS] instruction_proves_inpcbinfo_ipi_gencnt inpcbinfo.ipi_gencnt = 0x58, 4 matching instruction site(s) (e.g. fffffff008180784)
+  [PASS] instruction_proves_inpcb_icmp6filt inpcb.icmp6filt = 0x148, 2 matching instruction site(s) (e.g. fffffff00822c2f4)
   [PASS] libjailbreak_inpcb_pcbinfo_matches libjailbreak says 0x38, binary proves 0x38
   [PASS] libjailbreak_inpcb_socket_matches  libjailbreak says 0x40, binary proves 0x40
   [PASS] libjailbreak_socket_so_usecount_matches libjailbreak says 0x254, binary proves 0x254
   [PASS] libjailbreak_inpcb_list_next_matches libjailbreak says 0x20, binary proves 0x20
   [PASS] libjailbreak_inpcb_list_prev_matches libjailbreak says 0x28, binary proves 0x28
+  [PASS] libjailbreak_inpcb_icmp6filt_matches libjailbreak says 0x148, binary proves 0x148
   [PASS] libjailbreak_ipi_zone_matches      libjailbreak says 0x68, binary proves 0x68
   [PASS] libjailbreak_kalloc_type_view_kt_zv_zv_name_matches libjailbreak says 0x10, binary proves 0x10
   => PASS
@@ -2000,11 +2002,35 @@ produce by accident:
 | `inpcb.list_prev` `0x28` | `fffffff007fdb9d4: str x9, [x8, #0x28]` | ... into the older element's `le_prev` |
 | `inpcb.inp_gencnt` `0x78` | `fffffff00818078c: str x8, [x19, #0x78]` | the generation counter the oracle returns |
 | `inpcbinfo.ipi_gencnt` `0x58` | `fffffff008180784: ldr x8, [x8, #0x58]` | incremented next to the `inpcb` one |
+| `inpcb.icmp6filt` `0x148` | `fffffff00822c2f4: ldr x8, [x8, #0x148]` | **the field the exploit corrupts** |
 
 `inpcb.list_next`/`list_prev` are the pair the exploit uses to reach the newer
 neighbour (`le_prev - 0x20`), and `inpcb.inp_gencnt`/`inpcbinfo.ipi_gencnt`
-are the pair E15 had already pinned.  All nine libjailbreak offsets now agree
-with the image.
+are the pair E15 had already pinned.
+
+The last row is the load-bearing one - it is the field the exploit rewrites
+to redirect `inp6_icmp6filt` - and it is proven by the kernel's own
+`icmp6_ctloutput()`:
+
+```
+fffffff00822c2b0: cmp  w8, #0x3a          ; level != IPPROTO_ICMPV6 -> EINVAL
+fffffff00822c2d4: cmp  w9, #0x12          ; name  != ICMP6_FILTER  -> ENOPROTOOPT
+fffffff00822c2b8: ldr  x8, [x0, #0x18]    ; x8 = so->so_pcb = the inpcb
+fffffff00822c2f4: ldr  x8, [x8, #0x148]   ; x8 = inp->in6p_icmp6filt
+fffffff00822c364: ldr  x8, [x8, #0x148]   ; the same, in the GET path
+```
+
+`sotoinpcb(so)` is `(struct inpcb *)so->so_pcb`
+(`bsd/netinet/in_pcb.h:806`), and `so_pcb` is at `struct socket` + `0x18`
+(`bsd/sys/socketvar.h:137` - `so_zone` 4, `so_type` 2, `so_protocol` 2,
+`so_family` 4, `so_error` 2, `so_options` 4, `so_linger` 2, `so_state` 2),
+so the displacement of the last load is exactly
+`inpcb.inp6_icmp6filt` = `0x148`.  The same function carries the 32-byte
+semantics the primitive relies on (`cmp x2, #0x20`, the `csel` clamp, the
+`stp q0, q0` that clears the filter for a zero-length set) - E15's
+execution-verified half.
+
+All nine libjailbreak offsets now agree with the image.
 
 ### E26.5 - Three defects in the libjailbreak table parser
 
@@ -2040,8 +2066,9 @@ The parsed table is now monotone and matches `info.c` line by line:
 ### E26.6 - What E26 proves and what it does not
 
 **Proves:** every offset `OurSword` asks libjailbreak for at runtime is
-correct on the real 22H352 image, by the kernel's own data and instructions;
-the kernel-base walk's premise (the zone-name string is inside the image and
+correct on the real 22H352 image, by the kernel's own data and instructions -
+including `inpcb.icmp6filt` (`0x148`), the field the exploit corrupts; the
+kernel-base walk's premise (the zone-name string is inside the image and
 above the Mach-O header) holds; `sizeof(struct inpcb)` is 888.
 
 **Does not prove:** anything about the device.  E26 is a static proof about
@@ -2055,12 +2082,203 @@ still premises, not results - only the device run settles them (B0).
 | `tools/verify_runtime_offsets.py` | proves libjailbreak's runtime offsets against a kernelcache (data + instruction level) |
 | `tests/test_verify_runtime_offsets.py` | 25 tests: instruction decoders, Mach-O reader, table parser, negative cases |
 
+## E27 - The oracle is structurally false on XNU 11417, and what replaces it
+
+E23 left two unverified premises in B0: the physical-OOB acquisition (a device
+property) and **the oracle** - "why the process name sits next to the `inpcb`
+in kernel memory".  The second one is now answered, and the answer removes the
+oracle from the exploit.
+
+### E27.1 - The premise the reference relies on
+
+The shipped `DarkSword.m` finds its target `inpcb` like this: it takes the
+**name of its own process** (`_NSGetExecutablePath`), looks for it in the
+physical window (`reverse_memmem`), and then looks for the default
+`icmp6filt` signature right behind the name - the name is supposed to be the
+anchor, the signature the proof.
+
+The assumption is that the process' name string lands in the kernel heap next
+to the `inpcb`s of the sockets the exploit sprays.  Nothing in XNU guarantees
+that, and the kernel itself says otherwise.
+
+### E27.2 - The kernel's own type table says the name can never be there
+
+Every `kalloc_type`ed struct has a static `struct kalloc_type_view` in
+`__DATA_CONST` (`osfmk/kern/kalloc.h`):
+
+```
++0x10  kt_zv.zv_name   the zone name   (encoded as {u32 text offset, u32 0x00200000})
++0x20  kt_signature    the type signature
++0x28  kt_flags
++0x2C  kt_size         sizeof(the type)
+```
+
+`tools/zone_census.py` reads that table out of the image and computes the
+kalloc size class of every typed struct (`osfmk/kern/kalloc.c`, `kt_zone_cfg`):
+
+```
+$ python tools/zone_census.py --kernel kc_1878_xs.decompressed
+   darwin=24.6.0  typed structs=6471
+   struct inpcb -> size class 1024
+   struct proc  -> size class None
+   same class   -> False
+   proc_task zone in the image -> True
+```
+
+Three facts, all read out of the 22H352 image:
+
+1. `site.struct inpcb` exists, `kt_size = 888` -> size class **1024**.
+2. **`site.struct proc` does not exist.**  `struct proc` is not a typed
+   allocation in this build; the image carries the legacy **`proc_task`** zone
+   name instead (the string is at file offset `0x48307`).  The process name
+   lives in `p_comm` inside that legacy zone.
+3. Every size class has its **own** zone:
+   `kalloc_type_zarray[MAX_K_ZONE(kt_zone_cfg)]` (`kalloc.c:518`).  Two
+   allocations of different size classes therefore live in different zones and
+   can never share a page - let alone be adjacent.
+
+So the process name and the `inpcb` cannot be neighbours on 18.7.8.  The
+oracle is not "undocumented" (E23's wording) - it is **false**.  Any run of
+the reference on this build would have had to get lucky in a completely
+different way.
+
+### E27.3 - The replacement: the socket's own fingerprint
+
+`bsd/netinet6/icmp6.c:3322` (`icmp6_dgram_attach()`):
+
+```c
+	inp->in6p_hops = -1;    /* use kernel default */
+	inp->in6p_cksum = -1;
+```
+
+In `struct inpcb` (kernel variant, `bsd/netinet/in_pcb.h`) the relevant tail is
+
+```c
+	struct {
+		struct mbuf *inp6_options;
+		struct ip6_pktopts *inp6_outputopts;
+		struct ip_moptions *inp6_moptions;
+		struct icmp6_filter *inp6_icmp6filt;   /* 0x148 */
+		int     inp6_cksum;                     /* 0x150 */
+		short   inp6_hops;                      /* 0x154 */
+	} inp_depend6;
+```
+
+so a fresh ICMPv6 datagram socket carries `inp6_cksum = -1` (4 bytes of
+`0xff`) followed by `inp6_hops = -1` (2 bytes of `0xff`), and the two bytes
+above are the zeroed `ifindex` of an unbound socket.  Eight bytes, little
+endian: **`0x0000ffffffffffff`**.
+
+The kernel writes exactly that in the 22H352 image:
+
+```
+fffffff00822c6b8: movz w8, #0x3a          ; 58 = IPPROTO_ICMPV6
+fffffff00822c6bc: ldr  w8, [x19, #0x148]  ; inp->in6p_icmp6filt
+fffffff00822c6c0: movz w8, #0xffff        ; -1 as a 16 bit value
+fffffff00822c6c4: strh w8, [x19, #0x154]  ; inp->in6p_hops  = -1
+fffffff00822c6c8: movn w8, #0             ; -1
+fffffff00822c6cc: str  w8, [x19, #0x150]  ; inp->in6p_cksum = -1
+```
+
+`tools/verify_runtime_offsets.py` now proves this from the instructions -
+`instruction_proves_inpcb_inp6_cksum` (`0x150`),
+`instruction_proves_inpcb_inp6_hops` (`0x154`) and
+`fresh_socket_marker_is_0000ffffffffffff` - and cross-checks the checksum
+against libjailbreak's own table (`inpcb.chksum = 0x150`, `info.c:457`).
+
+Two of the three sites the scanner finds are `raw_ip6.c:1023` and
+`udp6_usrreq.c:841`, which set the same pair - the marker is not an artefact
+of one call site.
+
+### E27.4 - What changed in the module
+
+`Application/Dopamine/Exploits/OurSword/OurSword.m`:
+
+1. **The oracle is gone.**  `reverse_memmem()`, `executableName`,
+   `executablePath` and `discover_executable_name()` are deleted; the module
+   does not ask the kernel who it is.  The scan looks for the eight marker
+   bytes and derives the `inpcb` base as `markerOffset - (icmp6filt + 8)`;
+   the candidate is then accepted only if its `inp_gencnt` is one of the
+   sprayed ones (`proc_info`), so the marker alone never selects a target.
+2. **The neighbour is verified read-only before anything is corrupted.**
+   The control socket's filter pointer is aimed at `neighbourPcb + 0x78`
+   (the neighbour's `inp_gencnt`) and read back with `getsockopt`.  If the
+   value is not the `rwSocket`'s, the candidate is rejected: the **original
+   filter pointer is restored**, the candidate's gencnt is blacklisted and the
+   scan continues with the next candidate.  Nothing foreign is written - the
+   old code only noticed the mistake *after* it had already pointed the
+   control socket at a foreign filter buffer.
+3. **The scan is bounded by the marker, not by a name**: the loop condition is
+   `searchStartIdx + FRESH_SOCKET_MARKER_LEN <= OOB_SIZE`, and the resume point
+   is `markerOffset + 1`, so every occurrence in the window is examined.
+
+The emulator (`tools/oursword_emu.py`) mirrors the same three rules, and
+`tests/test_oursword_emu.py` grew the case `one-foreign`: one of our
+`inpcb`s gets a foreign newer neighbour, the probe must reject it, the chain
+must continue with the next candidate, and the rejected socket's filter
+pointer must still be its own.
+
+`tools/oursword_parity.py` now carries the divergence explicitly: the
+reference still uses the process name ("the reference still uses the process
+name (documented divergence)"), and the module does not.
+
+### E27.5 - The same proof, on all twelve kernelcaches
+
+`tools/verify_runtime_offsets.py` was run against **every** local kernelcache.
+All twelve are **Darwin 24.6.0**, and on each of them every check passes - the
+offsets, the `kalloc_type` view, the zone-name walk and the fresh-socket
+marker:
+
+| kernelcache | build | offsets | marker |
+| --- | --- | --- | --- |
+| `kc_1871.decompressed` | 22H31 (XS 18.7.1) | PASS | PASS |
+| `kc_22H31.decompressed` | 22H31 (XR 18.7.1) | PASS | PASS |
+| `kc_22H124.decompressed` | 22H124 (18.7.2) | PASS | PASS |
+| `kc_22H217.decompressed` | 22H217 (18.7.3) | PASS | PASS |
+| `kc_1876.decompressed` | 22H320 (XR 18.7.6) | PASS | PASS |
+| `kc_1877.decompressed` | 22H340 (XS 18.7.7) | PASS | PASS |
+| `kc_22H340.decompressed` | 22H340 (XR 18.7.7) | PASS | PASS |
+| **`kc_1878_xs.decompressed`** | **22H352 (XS 18.7.8 - the target)** | **PASS** | **PASS** |
+| `kc_22H355.decompressed` | 22H355 (18.7.9) | PASS | PASS |
+| `kc_18710.decompressed` | 22H374 (XS 18.7.10) | PASS | PASS |
+| `kc_22H384.decompressed` | 22H384 | PASS | PASS |
+| `kc_22H390.decompressed` | 22H390 | PASS | PASS |
+
+Device families for the nine CRC-attributed files come from E16's check
+against Apple's own IPSW central directory; the last four are attributed by
+build number only.  Raw output: `C:/Users/keepa/Downloads/kernelcache_diff/offset_matrix_e27.json`.
+
+So the module's offsets, its scan marker and its kernel-base walk are **not**
+what stands between this port and a working jailbreak on 18.7.8: they are
+proven on the target's own image and on eleven others.
+
+### E27.6 - Numbers
+
+| tool | before E27 | after E27 |
+| --- | --- | --- |
+| `tools/oursword_parity.py` | 89 checks | 99 checks, all in parity |
+| `tools/verify_oursword.py` | 147 checks | 160 checks, all conformant |
+| `tests/` (whole suite) | 124 tests | 162 tests, all green |
+
+### E27.7 - What E27 proves and what it does not
+
+**Proves:** the oracle premise of the shipped reference is false on XNU 11417
+(18.7.8) and the replacement marker is written by the kernel itself, at
+offsets proven from the image; the module no longer depends on the name, and
+it no longer writes into a foreign `inpcb` before checking that the neighbour
+is ours.
+
+**Does not prove:** anything about the device.  The physical-OOB acquisition
+(the IOSurface page must come back to the kernel heap while the copy is in
+flight) is still a device property, and only the device run settles it.  B0
+stays **critical for any "works" claim** - one premise instead of two.
+
 ## Not done (explicitly)
 
 - No exploit has been run, on device or otherwise.  The chain has been run
   **against an offline model of the device** (E23), which is not the same
   thing: the model is only as good as its premises (the physical-OOB
-  acquisition and the oracle's provenance are premises, see E23.6).
+  acquisition is a premise, see E23.6; the oracle premise is gone since E27).
 - The E25 audit is a **code-level** audit: it compares `OurSword.m` with the
   shipped `DarkSword.m` and proves the module's logic and offsets are
   internally consistent with the device-validated reference.  It says nothing
@@ -2086,9 +2304,11 @@ still premises, not results - only the device run settles them (B0).
   *"iOS 15.0 - 18.7.1, 18.7.8 (arm64)"* - the disputed 18.7.2 - 18.7.7
   window is claimed by nothing.
 - E26 closed the last *static* hole: every runtime offset the exploit asks
-  libjailbreak for is now proven against the real 22H352 image.  What remains
-  is not static: the physical-OOB acquisition and the oracle's provenance
-  are device properties, and only a device run can settle them.
+  libjailbreak for is now proven against the real 22H352 image.  E27 closed
+  the last *premise* hole on the oracle side: the process-name oracle is
+  structurally impossible on XNU 11417 and has been replaced by the socket's
+  own fingerprint.  What remains is not static: the physical-OOB acquisition
+  is a device property, and only a device run can settle it.
 - No upstream support ranges were widened beyond `18.7.8`.
 - Disassembly-level verification WAS performed (E14, E17): the XNU TUs the
   technique touches are unchanged in *behaviour* between 18.7.1 and 18.7.8
