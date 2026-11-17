@@ -70,6 +70,14 @@ def _hex_literals(src: str) -> set:
     return {int(m.group(0), 16) for m in re.finditer(r"0[xX][0-9a-fA-F]+", src)}
 
 
+def _assign_value(src: str, name: str) -> Optional[int]:
+    """The value of a `name = 0x...;` assignment, if there is one."""
+    m = re.search(rf"\b{re.escape(name)}\s*=\s*(0[xX][0-9a-fA-F]+|\d+)\s*;", src)
+    if not m:
+        return None
+    return int(m.group(1), 0)
+
+
 def _scan_call(src: str, open_paren: int) -> Tuple[List[str], int]:
     """Split the arguments of a call starting at `open_paren`.
 
@@ -267,6 +275,11 @@ def parity_checks(oursword_m: Path = OURSWORD_M,
                   theirs_find) is not None)
     add("the scan looks for the fresh-socket marker itself (E27)",
         re.search(r"memmem\([^;]*freshIcmp6SocketMarker", ours_find) is not None)
+    our_marker = _assign_value(ours, "freshIcmp6SocketMarker")
+    ref_marker = _assign_value(theirs, "corrupted_filter_marker")
+    add("the scan marker is the reference's own corrupted_filter_marker value (E28)",
+        our_marker is not None and our_marker == ref_marker and our_marker == 0x0000ffffffffffff,
+        f"ours={our_marker} reference={ref_marker}")
     add("the process name is not used as an oracle any more (E27)",
         "executableName" not in ours and "_NSGetExecutablePath" not in ours and
         "reverse_memmem" not in ours)

@@ -2256,9 +2256,9 @@ proven on the target's own image and on eleven others.
 
 | tool | before E27 | after E27 |
 | --- | --- | --- |
-| `tools/oursword_parity.py` | 89 checks | 99 checks, all in parity |
-| `tools/verify_oursword.py` | 147 checks | 160 checks, all conformant |
-| `tests/` (whole suite) | 124 tests | 162 tests, all green |
+| `tools/oursword_parity.py` | 89 checks | 100 checks, all in parity |
+| `tools/verify_oursword.py` | 147 checks | 161 checks, all conformant |
+| `tests/` (whole suite) | 124 tests | 163 tests, all green |
 
 ### E27.7 - What E27 proves and what it does not
 
@@ -2272,6 +2272,49 @@ is ours.
 (the IOSurface page must come back to the kernel heap while the copy is in
 flight) is still a device property, and only the device run settles it.  B0
 stays **critical for any "works" claim** - one premise instead of two.
+
+## E28 - The replacement marker is the reference's own marker
+
+E27 replaced the process-name oracle with the eight bytes
+`0x0000ffffffffffff` at `inpcb + 0x150`.  Before calling that a new
+heuristic, the shipped code was read again - and it already uses **exactly
+those eight bytes**:
+
+| file | line | code |
+| --- | --- | --- |
+| `Exploits/DarkSword/DarkSword.m` | 673 | `uint64_t corrupted_filter_marker = 0x0000ffffffffffff;` |
+| `Exploits/ClearSword/exploit/socket.c` | 100 | `uint64_t corrupted_filter_marker = 0x0000ffffffffffff;` |
+| `Exploits/DarkSword/DarkSword.m` | 686 | `pcbStartOffset = filter_offset - (koffsetof(inpcb, icmp6filt) + 0x8);` |
+
+`icmp6filt` is `0x148`, so the reference's marker sits at `inpcb + 0x150` -
+the same eight bytes, at the same offset, with the same value.  The reference
+then validates the candidate exactly like our module does: the `inp_gencnt` at
+`+0x78` has to be one of the sprayed ones.
+
+So the reference's **selection** rule is "an `inpcb` whose bytes at `+0x150`
+are `0x0000ffffffffffff`", and the process name is only an **anchor**: the
+reference looks for a name occurrence and then searches *backwards* for a
+marker, which may well belong to a different `inpcb` than the name's owner.
+E27 removed the anchor, not the rule.
+
+Two consequences:
+
+1. **The marker's value is device-validated.**  The shipped, device-validated
+   exploit can only work if those eight bytes really are
+   `0x0000ffffffffffff` in a fresh ICMPv6 datagram socket - including the two
+   zero bytes at `0x156-0x157`, which are the tail padding behind
+   `short inp6_hops` (`bsd/netinet/in_pcb.h:233`).  The kernel zeroes the
+   whole `inpcb` at allocation (`__zalloc_flags(pcbinfo->ipi_zone, Z_WAITOK |
+   Z_ZERO | Z_NOFAIL)`, `bsd/netinet/in_pcb.c:696`; the cached path `bzero`s
+   it, line 709), so the padding is zero.
+2. **Our module is a superset of the reference.**  Same marker, same offset,
+   same base derivation, same gencnt validation - only the false anchor is
+   gone, and the scan now visits *every* occurrence in the window instead of
+   the first one.
+
+The parity checker now enforces (1) mechanically: it parses both assignments
+out of the two source files and fails if they differ
+(`the scan marker is the reference's own corrupted_filter_marker value`).
 
 ## Not done (explicitly)
 

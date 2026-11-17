@@ -99,6 +99,15 @@ class TestParityCatchesDivergence(unittest.TestCase):
         failed = [c.name for c in checks if not c.ok]
         self.assertIn("inpcb base derived from the filter marker (filter_offset - (icmp6filt + 8))", failed)
 
+    def test_a_marker_that_is_not_the_reference_one_is_detected(self):
+        """The scan marker must stay the reference's own corrupted_filter_marker."""
+        checks = self._parity_with_modified_source(
+            "static const uint64_t freshIcmp6SocketMarker = 0x0000ffffffffffff;",
+            "static const uint64_t freshIcmp6SocketMarker = 0xffffffffffff0000;",
+        )
+        failed = [c.name for c in checks if not c.ok]
+        self.assertIn("the scan marker is the reference's own corrupted_filter_marker value (E28)", failed)
+
 
 if __name__ == "__main__":
     unittest.main()
