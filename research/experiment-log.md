@@ -2476,6 +2476,220 @@ whether the technique still works on 18.7.8.  Only a device run settles that.
 Raw output: `socket_info_layout.json` (18.7.1 vs 18.7.8),
 `socket_info_layout_all.json` (all fourteen).
 
+## E30 - The `mach_vm_map` flags gate attributed; binary equivalence remains open
+
+E19.6 left the `mach_vm_map` **flags gate** - the test of user-supplied
+flags against `~VM_FLAGS_USER_MAP` - unattributed. E30 identifies the gate,
+but does not close the binary-equivalence or hardware-validation questions.
+
+### E30.1 - Why the per-TU census could not see it
+
+The E17 sweep anchors on the `__FILE__` strings XNU embeds for its asserts.
+`vm_map.c` and `vm_fault.c` strings are present; **`vm_user.c` and
+`mach_vm.c` strings are not**:
+
+| string | in 22H31 | in 22H352 |
+| --- | --- | --- |
+| `vm_map.c` | yes | yes |
+| `vm_fault.c` | yes | yes |
+| `vm_user.c` | **no** | **no** |
+| `mach_vm.c` | **no** | **no** |
+
+The anchor-based sweep therefore could not cover those translation units.
+Absence of their strings is not absence of their code.
+
+### E30.2 - Tooling and comparison limits
+
+| tool | what it does |
+| --- | --- |
+| `tools/vm_map_chain.py` | rebuilds an indexed caller chain from direct calls to `vm_map_enter` / `vm_map_enter_mem_object`, collects indexed callees, and proposes normalized-body hash pairings |
+| `tools/vm_map_gate.py` | reports caller maps, indexed normalized-body and mnemonic skeleton hashes, and an immediate-mask census; these are recognizer-dependent observations, not semantic proofs |
+| `tools/anchor_diff.py` | compares explicit file-backed windows, makes only internal branch targets relative, retains external/data addresses, and heuristically proposes prefix candidates; candidates do not prove matching function bounds or behavior |
+| `tools/func_align.py` | compares explicit `--size` windows; does not stop at the first `ret` or automatically classify differences |
+
+The indexed hash normalization folds external branch targets and
+ADRP-related operands. A matching normalized-body hash is **not byte
+identity or semantic proof**; a mnemonic skeleton match likewise cannot
+exclude new behavior through changed operands or callees.
+
+### E30.3 - The chain, rebuilt from the call graph
+
+The tool follows indexed callers of direct calls to `vm_map_enter` and
+`vm_map_enter_mem_object`. The historical 26-row mapping is retained below;
+its sizes are indexed spans, not independently verified function bounds.
+
+| level | 18.7.8 | 18.7.1 | verdict |
+| --- | --- | --- | --- |
+| 0 | `0xfffffff007f67e94` (116 B) | `0xfffffff007f638b4` (116 B) | normalized match (not byte identity) |
+| 0 | `0xfffffff007fbf238` (220 B) | `0xfffffff007fbac60` (220 B) | normalized match (not byte identity) |
+| 0 | `0xfffffff007fbf314` (240 B) | `0xfffffff007fbad3c` (240 B) | normalized match (not byte identity) |
+| 0 | `0xfffffff007fcc580` (1456 B) = `vm_map_enter_mem_object` | `0xfffffff007fc7fa8` (1456 B) | normalized match (not byte identity) |
+| 0 | `0xfffffff008346788` (116 B) = granularity helper | `0xfffffff008341940` (116 B) | byte comparison: only `bl` displacement differs (E30.6) |
+| 0 | `0xfffffff007fcbb3c` (648 B) | `0xfffffff007fc7564` (648 B) | normalized match (not byte identity) |
+| 0 | `0xfffffff007fcc38c` (500 B) | `0xfffffff007fc7db4` (500 B) | normalized match (not byte identity) |
+| 1 | `0xfffffff007fd6ecc` (1076 B) | `0xfffffff007fd28e4` (1076 B) | normalized match (not byte identity) |
+| 1 | `0xfffffff009e887c0` (1204 B) | `0xfffffff009e80730` (1204 B) | normalized match (not byte identity) |
+| 1 | `0xfffffff009ed6258` (1548 B) | `0xfffffff009ece1c8` (1548 B) | normalized match (not byte identity) |
+| 1 | `0xfffffff009ed7994` (416 B) | `0xfffffff009ecf904` (416 B) | normalized match (not byte identity) |
+| 1 | `0xfffffff007fcc2fc` (144 B) | `0xfffffff007fc7d24` (144 B) | normalized match (not byte identity) |
+| 2 | `0xfffffff00801c948` (1596 B) | `0xfffffff008017d64` (1596 B) | normalized match (not byte identity) |
+| 2 | `0xfffffff009ed99fc` (88 B) | `0xfffffff009ed196c` (88 B) | normalized match (not byte identity) |
+| 3 | `0xfffffff009ed8ffc` (628 B) | `0xfffffff009ed0f6c` (628 B) | normalized match (not byte identity) |
+| 4 | `0xfffffff009ed858c` (2332 B) | `0xfffffff009ed04fc` (2332 B) | normalized match (not byte identity) |
+| 4 | `0xfffffff009f616fc` (4160 B) | `0xfffffff009f5966c` (4160 B) | normalized match (not byte identity) |
+| 5 | `0xfffffff009f5de98` (5744 B) | `0xfffffff009f55e08` (5744 B) | normalized match (not byte identity) |
+| 6 | `0xfffffff009eeccb8` (4952 B) | `0xfffffff009ee4c28` (4952 B) | normalized match (not byte identity) |
+| 6 | `0xfffffff009f2a800` (1168 B) | `0xfffffff009f22770` (1168 B) | normalized match (not byte identity) |
+| 7 | `0xfffffff009eecb58` (352 B) | `0xfffffff009ee4ac8` (352 B) | normalized match (not byte identity) |
+| 7 | `0xfffffff009f247d4` (9988 B) | `0xfffffff009f1c744` (9988 B) | normalized match (not byte identity) |
+| 7 | `0xfffffff009f3c62c` (144 B) | `0xfffffff009f3459c` (144 B) | normalized match (not byte identity) |
+| 8 | `0xfffffff009f3cfb4` (1088 B) | `0xfffffff009f34f24` (1088 B) | normalized match (not byte identity) |
+| 8 | `0xfffffff009ef2248` (1260 B) | `0xfffffff009eea1b8` (1260 B) | normalized match (not byte identity) |
+| 8 | `0xfffffff009f2ac90` (44 B) | `0xfffffff009f22c00` (44 B) | normalized match (not byte identity) |
+
+The 25 hash pairings are normalized matches only; the helper has a separate
+byte comparison (E30.6). The XS tool reports 26 chain entries in 18.7.8
+versus 27 in 18.7.1: this is an index artifact, not proof of a changed or
+unchanged call path.
+
+### E30.4 - The gate itself, attributed and explicitly compared
+
+The gate is an indexed *callee* of the chain, in the layer that stores flags
+back. The chain report identifies one callee testing the user-flags mask:
+
+```
+0xfffffff007e6da40   and   w8, w8, #0xefffffff      ; ~VM_FLAGS_USER_MAP
+0xfffffff007e6da44   stlr  w8, [x22]
+```
+
+| build | explicit window (end exclusive) | size | indexed hash verdict |
+| --- | --- | --- | --- |
+| A: 18.7.8 | `0xfffffff007e6d494`-`0xfffffff007e6dc48` | 1972 B | folded normalized match only |
+| B: 18.7.1 | `0xfffffff007e69494`-`0xfffffff007e69c48` | 1972 B | folded normalized match only |
+
+The explicit file-backed windows each retain **493 instructions**. With
+only internal branch targets made relative and external/data addresses
+retained, **44 normalized lines differ**: 21 `adrp`, 20 `bl`, 1 `b`, and
+2 `ldr`. At window offsets `+0x158` / `+0x160`, the `ldr` offsets change
+from B `0x638` / `0x640` to A `0x6d8` / `0x6e0`. The mask `and` and
+following `stlr` are unchanged.
+
+The earlier exact hash match was folded only, not byte identity. Resolving
+external targets and data references remains necessary for equivalence;
+this comparison does not exclude other validation on the path or elsewhere.
+
+### E30.5 - Exact-immediate mask recount, not mitigation evidence
+
+The corrected chain recognizer and scan census both match the complete
+integer immediate, not a textual prefix. The XS recount confirms these totals:
+
+| mask | 18.7.8 | 18.7.1 |
+| --- | --- | --- |
+| `and #0xefffffff` | 42 | 42 |
+| `ands #0xefffffff` | 1 | 1 |
+| `tst #0xefffffff` | 2 | 2 |
+| `eor #0xefffffff` | 1 | 1 |
+| **exact-immediate total** | **46** | **46** |
+
+The earlier 49-site result used substring matching and included longer
+constants sharing the textual prefix. Matching the complete integer immediate
+with the scan census's mnemonic set confirms 46 per XS image. The earlier
+distinct-constant totals (2454 vs 2455) remain recognizer-dependent historical
+results. Equal constant counts cannot prove absence of mitigation: a new check
+can reuse an old constant or use register operands. The claim of no new
+whole-image validation or mitigation is withdrawn.
+
+### E30.6 - Five indexed normalized mismatches and a confirmed helper
+
+The tool reports **352 indexed callees**, five failing normalized match.
+This is not a count of all behavior changes. The historical observations
+below retain their provenance; indexed sizes and skeleton matches do not
+establish complete function bounds or semantic equivalence.
+
+| indexed callee (18.7.8) | indexed size | historical observation / limitation |
+| --- | --- | --- |
+| `0xfffffff007f4afd0` = `vm_map_enter` | 2912 B | reported assert line changes (`0x25c2`->`0x25eb`, `0x1cd0`->`0x1cda`, `0x1d1c`->`0x1d26`) |
+| `0xfffffff007f4bb30` | 992 B | reported 32-bit counter at `+0xDC` widened to 64-bit at `+0xE0` (E17.4) |
+| `0xfffffff007f46b4c` | 448 B | reported assert line change (`0x24da`->`0x2503`) |
+| `0xfffffff007fff00c` | 332 B | reported PPL field shifts `+0xA0` (`0x328`->`0x3c8`, `0xd48`->`0xde8`, E17.5) |
+| `0xfffffff009faea20` (B: `0xfffffff009fa6990`) | 4156 B, truncated | historical report: 114 changed lines, described as 110 `adrp`/`add` relocations and 4 field offsets (`0x6c8`->`0x7b8`, `0x658`->`0x748`, `+0xF0`); reproducible verified comparison bounds are missing |
+
+For the large indexed span, the first `retab` in A is at
+`0xfffffff009fb0a08`: a window through that instruction is **8188 bytes**,
+and code continues afterward. Neither 4156 bytes nor the first return proves
+full function bounds. The absolute claim that the "4156-byte function" has
+114 changes, all relocation-related, with no new instructions/branches/calls/
+constants is withdrawn; the table records the earlier report, not a verified
+whole-function conclusion.
+
+The **116-byte** granularity helper at A `0xfffffff008346788` /
+B `0xfffffff008341940` remains confirmed by byte comparison:
+
+```
+18.7.8  0xfffffff0083467d8   bl  #0xfffffff007f4afd0     ; vm_map_enter
+18.7.1  0xfffffff008341990   bl  #0xfffffff007f469f0     ; vm_map_enter
+```
+
+Exactly byte offsets **80 and 81** differ, both in the `bl` displacement;
+all other bytes in this explicit window match.
+
+### E30.7 - Unsafe cross-exploit fallback proposal removed
+
+The uncommitted proposal to retry ClearSword / DarkSword / OurSword after
+an error was removed from the app. It was **not a shipped feature**, and no
+user/device run exercised it. Current policy remains **one selected module
+per attempt, with no retry after a `run` error**.
+
+`DOExploit.run` does not promise rollback. In ClearSword,
+`socket.c:197-235` can return `KERN_FAILURE` after pointer corruption, and
+`deinit` is a no-op. An error therefore does not establish a clean kernel
+state; running another exploit afterward could compound corruption.
+
+No support changes are made now. A diagnostic stop before bootstrap does
+**not** guarantee freedom from kernel/device risk, even if bootstrap writes
+are skipped. Immediate phone testing is not recommended by this offline audit.
+
+### E30.8 - What E30 establishes and what remains open
+
+**Established:** the flags gate is attributed at A `0xfffffff007e6d494` /
+B `0xfffffff007e69494`; its mask/store instructions are unchanged. The
+explicit 1972-byte comparison exposes 44 retained-address differences, and
+the helper's two differing bytes are confirmed.
+
+**Open:** binary and semantic equivalence of the gate and complete call path,
+external target/data-reference correspondence and verified large-function bounds.
+The exact-immediate mask recount is complete. Normalized or skeleton matches do not prove
+absence of new validation or mitigation. Physical-OOB acquisition, GPU/PPL
+runtime behavior, and viability on the owned XS 18.7.8 remain unvalidated on
+hardware. No device action or support change is authorized by these findings.
+
+### E30.9 - Follow-up tool runs on XS kernelcaches (2026-11-23)
+
+Executed offline on `C:\Users\keepa\Downloads\kernelcache_diff\` (XS pair
+`kc_1878_xs.decompressed` vs `kc_1871.decompressed`), read-only:
+
+- `tools/vm_map_gate.py --mask-census` (entry `vm_map_enter` `0xfffffff007f4afd0`,
+  levels 1): reports distinct masks in 18.7.8 vs 18.7.1 and lists masks present
+  only in one build (large set); consistent with E30 noting recognizer-dependent
+  distinct-constant tallies.
+- `tools/vm_map_chain.py --levels 2` (XS labels): produced indexed chain/mask
+  summaries consistent with prior E30 observations (gate attributed; helper
+  noted separately).
+- `tools/func_align.py` on the gate window `0xfffffff007e6d494..0x7e6dc48` (18.7.8)
+  vs `0xfffffff007e69494..0x7e69c48` (18.7.1), size `0x7b4`: 493 instructions /
+  1972 bytes each; normalized window **differs** (ADRP/BL/external/data address
+  shifts as in E30.4), mask/store at the cited site unchanged in context of that
+  explicit comparison.
+- `tools/func_align.py` on 116-byte helper `0xfffffff008346788` (18.7.8) vs
+  `0xfffffff008341940` (18.7.1), size 116: **only** the `bl` displacement differs
+  (targets `vm_map_enter` addresses), matching E30.6.
+
+### E30.10 - (1),(2) продолжение (2026-11-23)
+
+(1) `tools/exploit_dryrun.py` на дополнительных XS-образах из `kernelcache_diff`: `kc_22H217.decompressed` (18.7.3), `kc_1876.decompressed` (18.7.6), `kc_18710.decompressed` (18.7.10) — все **PASS** (этапы A–E как ранее). Ранее в этой сессии также PASS для 18.7.1/18.7.2/18.7.7/18.7.8 (emu + dryrun по части); это оффлайн-проверки байтов/модели, не валидация на устройстве.
+
+(2) Классификация 44 отличий окна гейта (по `func_align` выводу E30.4/E30.9): **21 `adrp`, 20 `bl`, 1 `b`, 2 `ldr`** (2 пары LDR со сменой оффсетов `0x638/0x640` → `0x6d8/0x6e0`, остальные — сдвиги внешних/данных адресов и целей ветвлений/вызовов). Это соответствует уже зафиксированному в E30.4; семантической эквивалентности пути без дополнительного анализа внешних целей/данных и границ не доказано.
+
 ## Not done (explicitly)
 
 - No exploit has been run, on device or otherwise.  The chain has been run
