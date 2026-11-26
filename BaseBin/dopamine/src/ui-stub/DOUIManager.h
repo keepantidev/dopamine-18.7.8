@@ -13,6 +13,9 @@ NS_ASSUME_NONNULL_BEGIN
 {
 }
 @property (nonatomic, readonly) NSString *bootlogoPath;
+// Mirrors the app's DOUIManager: DOJailbreaker.m is compiled into this stub
+// binary too, so the property has to exist here as well.
+@property (nonatomic) BOOL showExploitLogs;
 
 + (instancetype)sharedInstance;
 
