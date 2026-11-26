@@ -617,28 +617,67 @@ path, exactly where E18 and E22 measured the first behavioural change.
 **This blocker is closed.**  It does not close B0: nothing here says the
 technique still works on the device.
 
+## B9 - `mach_vm_map` flags gate attributed; equivalence remains open (E30)
+
+The missing `vm_user.c` / `mach_vm.c` `__FILE__` anchors prevented the
+per-TU census from covering the gate. E30 finds it through the indexed call
+graph, but attribution is not complete binary or semantic verification:
+
+- The historical 26-row chain mapping has 25 **normalized matches, not byte
+  identity**: normalization folds external branch targets and ADRP-related
+  operands. XS chain counts of 26 (18.7.8) versus 27 (18.7.1) are an index
+  artifact, not proof of behavior.
+- Explicit gate windows A `0xfffffff007e6d494` / B `0xfffffff007e69494`
+  are **1972 bytes / 493 instructions each**. With only internal branch
+  targets relative and external/data addresses retained, **44 normalized
+  lines differ**: 21 `adrp`, 20 `bl`, 1 `b`, 2 `ldr`. At `+0x158` /
+  `+0x160`, `ldr` offsets B `0x638` / `0x640` become A `0x6d8` /
+  `0x6e0`. The mask `and` and following `stlr` are unchanged; the earlier
+  exact hash match was folded only.
+- Exact-immediate recount confirms **46 sites per XS image** (`and` 42,
+  `ands` 1, `tst` 2, `eor` 1). The old 49-site count included longer
+  constants through substring matching. Constant counts cannot exclude new
+  checks that reuse constants or use register operands.
+- The tool reports **352 indexed callees**, five failing normalized match;
+  skeleton matches cannot exclude new behavior. The 4156-byte indexed span
+  A `0xfffffff009faea20` / B `0xfffffff009fa6990` is truncated. A's first
+  `retab` is at `0xfffffff009fb0a08` (8188-byte window through it), followed
+  by more code. The historical "114 changes, all relocation-related"
+  whole-function conclusion is withdrawn for lack of reproducible verified
+  bounds; E30.6 retains the earlier table report as provenance.
+- The **116-byte** helper A `0xfffffff008346788` / B `0xfffffff008341940`
+  remains confirmed: only byte offsets **80 and 81** differ, both in `bl`
+  displacement.
+
+`anchor_diff` uses explicit file-backed windows, retains external/data
+addresses, and proposes prefix candidates heuristically, not as proof.
+`func_align` requires explicit `--size`, without first-`ret` stopping or
+automatic classification.
+
+**Attribution is resolved; equivalence remains open.** There is no proof
+that the whole image lacks new validation or mitigation, or that a hardware
+failure must originate outside it. B0 and owned XS 18.7.8 hardware viability
+remain unvalidated.
+
 ## Recommended next actions
 
-1. **Device run of the diagnostic build** - the only measurement that settles
-   which half fails (kernel primitive vs PPL vs GPU heap vs entitlement path).
-   `artifacts/ci-44082699470/Dopamine.ipa` is built, **verified to carry the
-   current exploit module** (E29.6), and stops right after root, before any
-   bootstrap write, so it cannot touch the writable volume.  Signing it with a
-   personal Apple ID (Sideloadly) and installing it is the next action, and it
-   is deferred until the user connects the phone.
-2. ~~**Compare the AGX firmware / DeviceTree** between 18.7.1 and 18.7.6 in
-   detail~~ - **done in E24**: AGX code identical (27 bytes of build stamp in
-   `__TEXT`, 0 in `__DATA`), AOP code identical (71 bytes of stamps), device
-   tree differs in 3 properties (baseband `imeisv` + two build stamps); no GPU,
-   IOMMU or memory-map property changed.  The "outside the kernelcache" branch
-   of the hypothesis is ruled out.
-3. **Run `OurSword` on an owned A12 device** and watch for panics (B0).  The
-   exploit is in the project and in the artifact; it has never been executed.
-   This is now the **only** remaining unexplored place: the kernelcache was
-   swept TU by TU (E17), the leak path it could not reach was measured
-   separately (E29), everything outside it is byte-identical (E24), and
-   every offset plus the scan marker is proven on all twelve kernelcaches
-   (E26/E27).
-4. If a kernel primitive is viable, extend XPF offsets for 22H352.
-5. Only after BUILD/DEVICE verification, consider treating the support data as
-   real.
+1. **Continue the offline equivalence audit:** resolve gate external targets
+   and data references, and establish reproducible bounds for large code spans.
+   The exact-immediate mask recount is complete. Do not treat folded hashes
+   or mnemonic skeletons as semantic proof.
+2. **Retain E24 as bounded static evidence:** its AGX/AOP and DeviceTree
+   comparisons report stamp/property differences, not measured runtime heap
+   behavior. They do not rule out every cause outside the kernelcache.
+3. **Keep one selected exploit per attempt; stop after a `run` error.** The
+   uncommitted ClearSword / DarkSword / OurSword fallback was removed from
+   the app, not shipped or exercised by a user/device run (E30.7).
+   `DOExploit.run` promises no rollback; ClearSword `socket.c:197-235`
+   can return `KERN_FAILURE` after pointer corruption, and `deinit` is a
+   no-op. Do not retry another module in potentially corrupted kernel state.
+   The diagnostic artifact's stop before bootstrap does **not** guarantee
+   no kernel/device risk. Immediate phone testing is not the next action;
+   no signing, installation, or device run is authorized by this audit.
+4. Keep XPF offset work conditional on independently established primitive
+   viability; no app/tool changes are made in this documentation correction.
+5. Make no support changes now. Offline findings do not replace build and
+   hardware validation.

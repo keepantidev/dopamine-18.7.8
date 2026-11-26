@@ -421,6 +421,56 @@ narrows the search for the rest: the **VM** path (`vm_map.c`, `vm_object.c`,
 physical heap behaviour, the device tree and the exploit's own physical-layout
 assumptions remain outside the image and unmeasured.
 
+### The `mach_vm_map` flags gate: attribution, not equivalence (E30)
+
+The `vm_user.c` / `mach_vm.c` strings are absent in both builds, so the
+`__FILE__`-based census missed this path. E30 identifies the flags gate
+through the indexed call graph, with these limits:
+
+- The historical 26-row mapping contains 25 **normalized matches, not byte
+  identity**. Normalization folds external branch targets and ADRP-related
+  operands. XS chain counts of 26 (18.7.8) versus 27 (18.7.1) are an index
+  artifact, not behavioral evidence.
+- Gate windows A `0xfffffff007e6d494` (18.7.8) / B `0xfffffff007e69494`
+  (18.7.1), **1972 bytes each**, retain **493 instructions**. Making only
+  internal branch targets relative while retaining external/data addresses
+  yields **44 differing normalized lines**: 21 `adrp`, 20 `bl`, 1 `b`,
+  2 `ldr`. At `+0x158` / `+0x160`, `ldr` offsets B `0x638` / `0x640`
+  become A `0x6d8` / `0x6e0`. The mask `and` and following `stlr` are
+  unchanged; the earlier exact hash match was folded only.
+- Exact-immediate recount confirms **46 sites per XS image** (`and` 42,
+  `ands` 1, `tst` 2, `eor` 1). The old 49-site count incorrectly included
+  longer constants sharing the textual prefix. Equal counts cannot exclude
+  mitigation: new checks may reuse constants or register operands.
+- The tool reports **352 indexed callees**, five failing normalized match.
+  A skeleton match does not prove absence of new behavior. The large span
+  A `0xfffffff009faea20` / B `0xfffffff009fa6990` is truncated at 4156
+  bytes. A's first `retab` is at `0xfffffff009fb0a08` (8188 bytes through
+  it), with code continuing afterward. The historical "114 changes, all
+  relocation-related" claim lacks reproducible verified bounds and is
+  withdrawn as a whole-function conclusion; E30.6 preserves its provenance.
+- The **116-byte** helper A `0xfffffff008346788` / B `0xfffffff008341940`
+  is confirmed: exactly byte offsets **80 and 81** differ, both in `bl`
+  displacement.
+
+`anchor_diff` now uses explicit file-backed windows and retains external/data
+addresses; prefix candidates are heuristic, not proof. `func_align` requires
+explicit `--size`, without stopping at the first `ret` or auto-classifying
+differences. Gate attribution is established; binary equivalence, absence of
+mitigation, and hardware viability on XS 18.7.8 are **not established**.
+
+### Exploit selection: unsafe fallback proposal removed (E30.7)
+
+The uncommitted cross-exploit fallback was removed from the app, not shipped
+or exercised by a user/device run. Selection remains **one module per attempt;
+no retry after a `run` error**. `DOExploit.run` promises no rollback:
+ClearSword `socket.c:197-235` can return `KERN_FAILURE` after pointer
+corruption, and `deinit` is a no-op. Failure does not mean clean kernel state.
+
+No support changes are made now. Stopping a diagnostic before bootstrap does
+not guarantee no kernel/device risk; this offline audit does not recommend
+immediate phone testing.
+
 ### Emulated ICMP6_FILTER handler, all nine attributed kernelcaches (E15 + E16)
 
 Every row is CRC32-verified against Apple's own IPSW central directory (E16.1),

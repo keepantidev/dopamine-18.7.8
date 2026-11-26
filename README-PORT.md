@@ -8,6 +8,14 @@ The upstream `README.md` is left untouched. This file documents the port work.
 
 ## Headline finding
 
+**Current verdict (E30 recheck):** gate attribution is established, but
+normalized hashes do not prove byte identity or semantic equivalence. The
+retained-address gate comparison exposes 44 differences. Whole-image absence
+of mitigation and device viability remain unproven; earlier blanket-equivalence
+statements below are historical conclusions superseded by this correction.
+The proposed automatic retry was removed before shipping because failure does
+not guarantee a clean kernel state.
+
 iOS 18.7.8 / A12 was **not** covered by any kernel exploit's authored support
 range (`ClearSword`/`DarkSword` stopped at `18.7.1`), so upstream Dopamine
 reported `Unsupported`.
@@ -304,6 +312,36 @@ pre-E27 literal may be, and the scan marker must be materialised.  Run
 `44082699470` **matches**; the two older artifacts are stale (they still carry
 the process-name oracle and `reverse_memmem`).
 
+**The flags gate was attributed, then the comparison was corrected (E30).**
+`vm_user.c` / `mach_vm.c` strings are absent, so the anchor census could not
+cover those translation units. The indexed call graph locates the mask/store
+at `0xfffffff007e6da40` / `0xfffffff007e6da44` in the XS 18.7.8 image.
+
+- Explicit gate windows start at `0xfffffff007e6d494` (18.7.8) and
+  `0xfffffff007e69494` (18.7.1), **1972 bytes / 493 instructions** each.
+  With data/external addresses retained, **44 lines differ**: 21 `adrp`,
+  20 `bl`, 1 `b`, 2 `ldr`. The mask/store is unchanged; the earlier folded
+  hash match was not byte identity.
+- The chain contains 26 indexed spans in 18.7.8 versus 27 in 18.7.1. Of
+  352 indexed callees, five lack a normalized match. These numbers do not
+  establish complete function bounds or semantic equivalence.
+- The 116-byte helper at `0xfffffff008346788` / `0xfffffff008341940` is
+  separately byte-compared: only offsets 80 and 81 differ, both in `bl`.
+- An exact-immediate recount confirms 46 mask sites in each XS image.
+  The earlier 49-site result was a substring-matching error. Equal counts
+  do not prove absence of mitigation.
+
+`anchor_diff` now retains registers, data addresses and external targets;
+`func_align` requires an explicit size and does not truncate at an early
+return. External-target correspondence, complete-path behavior and physical
+OOB/GPU/PPL runtime viability remain open.
+
+**Unsafe automatic retry removed (E30.7).** The uncommitted fallback was not
+shipped. ClearSword can return failure after pointer corruption, and cleanup
+does not promise rollback. The app retains one selected module per attempt,
+without attempting another module after a run error. Stopping before bootstrap
+writes is not a guarantee against kernel/device risk.
+
 ## What is here
 
 | Path | Purpose |
@@ -360,6 +398,10 @@ the process-name oracle and `reverse_memmem`).
 | `tools/zone_census.py` | Reads the kernel's own `kalloc_type` table out of a kernelcache: every typed struct, its size class and its zone (E27) |
 | `tools/socket_info_probe.py` | Measures the `proc_info` socket-info layout out of the kernel code and compares builds (E29) |
 | `tools/verify_ipa_payload.py` | Proves that an IPA carries the current exploit module, not a stale one (E29.6) |
+| `tools/vm_map_chain.py` | Walks the vm_map call chain from the syscall layer to `vm_map_enter` and diffs it across builds (E30) |
+| `tools/vm_map_gate.py` | Whole-image census of the `~VM_FLAGS_USER_MAP` mask sites and the function that applies them (E30) |
+| `tools/anchor_diff.py` | Explicit call-anchored window diff retaining data/external addresses; prefix matching proposes candidates only (E30) |
+| `tools/func_align.py` | Compares explicit-size windows without inferred function bounds or automatic relocation classification (E30) |
 | `.github/workflows/build-ipa.yml` | CI: builds `Dopamine.ipa` (macOS runner) |
 | `tests/` | Unit tests for the tools |
 
@@ -379,9 +421,10 @@ Every claim is labelled SOURCE-VERIFIED / EXTERNAL-VERIFIED / BUILD-VERIFIED /
 DEVICE-VERIFIED / UNCONFIRMED. Nothing here has been verified on a device and no
 exploit was executed. The only source changes made to runnable code are the
 `ClearSword`/`DarkSword` support-range widening described above (the two exploit
-binaries themselves are unchanged) and the new `Exploits/OurSword` target, which
-is a reimplementation of the published primitive and has never been run. The
-iOS app cannot be built on this Windows host (macOS + Xcode + THEOS are
+binaries themselves are unchanged) and the new `Exploits/OurSword` target,
+which is a reimplementation of the published primitive and has never been run.
+The uncommitted automatic retry proposal was removed (E30.7).
+The iOS app cannot be built on this Windows host (macOS + Xcode + THEOS are
 required); use the GitHub Actions workflow.
 
 A range entry is a **selection gate, not a working-exploit claim**. The app
