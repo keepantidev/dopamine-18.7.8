@@ -57,16 +57,20 @@ Three things were done:
    **two pointer-authentication integrity traps** (`brk #0xc472`) added to
    `vm_fault.c` in exactly 18.7.2 and kept afterwards - on the **page-fault**
    path, i.e. the path of the physical-mapping half of the technique.
-5. **Port action**: `ClearSword` and `DarkSword` `DPSupportedRanges` were
-   split into `15.0-18.7.1` and `18.7.8`, so the app treats 18.7.8 as
-   supported while the disputed `18.7.2 - 18.7.7` window (where the
-   community reports the A12 DarkSword break) stays claimed by nothing.
-   Our own exploit `OurSword` is a real Xcode target (added in `87bf25b`) and
-   is in the artifact, registered for `18.7.8` on `A12` only, at priority 700
-   (below `ClearSword` 895 and `DarkSword` 890).  The GitHub Actions workflow
-   (`.github/workflows/build-ipa.yml`) builds the IPA; run `43927748879`
-   produced `artifacts/ci-43927748879/Dopamine.ipa`, whose binary advertises
-   *"iOS 15.0 - 18.7.1, 18.7.8, 26.0 - 26.0.1 (A12/A13, PPL)"*.
+5. **Port action (revised)**: an earlier revision split `ClearSword` and
+   `DarkSword`'s ranges to add `18.7.8`, which made the app select ClearSword and
+   treat the target as supported.  That is reverted: both are back to their
+   authored `15.0-18.7.1` / `26.0-26.0.1` ranges.  The reason is in E27 - both
+   discover the target socket by searching for the **process name**, which on
+   XNU 11417 cannot be adjacent to an `inpcb` (different kalloc zones), and
+   neither search loop terminates on failure.  Advertising them for 18.7.8 made
+   the app run a technique that cannot find its target and hang forever at
+   "Exploiting Kernel".  `OurSword` is now the only kernel exploit that claims
+   `18.7.8`, on `A12` only, at priority 700; it is the module the app selects.
+   The GitHub Actions workflow (`.github/workflows/build-ipa.yml`) builds the
+   IPA; run `43927748879` produced `artifacts/ci-43927748879/Dopamine.ipa`,
+   whose binary advertises *"iOS 15.0 - 18.7.1, 18.7.8, 26.0 - 26.0.1
+   (A12/A13, PPL)"*.
 6. **The trap was executed and the fields were named** (E20): the discriminator
    of a PAC-protected field is clang's own `ptrauth_string_discriminator`
    (SipHash-2-4, constant seed), so the protected fields are recovered from
@@ -442,9 +446,11 @@ The produced IPA is only ad-hoc (`ldid`) signed and will not install as-is.
 
 The last successful run is `44082699470`; its artifact is at
 `artifacts/ci-44082699470/Dopamine.ipa` (55,443,850 bytes) and it contains
-`DarkSword`/`ClearSword`/`momentarius` with the widened `18.7.8` ranges **and**
-`OurSword.framework` (priority 700, A12, range `18.7.8`-`18.7.8`,
+`DarkSword`/`ClearSword`/`momentarius` with the (now reverted) widened `18.7.8`
+ranges **and** `OurSword.framework` (priority 700, A12, range `18.7.8`-`18.7.8`,
 `DPExploitType` = `Kernel`, `DPExploitRequirements` = `contiguousMapping`).
+That artifact predates the revert, so it still selects ClearSword on 18.7.8; a
+build from the current tree selects OurSword.
 `tools/verify_ipa_payload.py` proves that this bundle carries the **current**
 exploit module; run `43927748879` and `43893771268` are stale in that respect.
 The run before the Xcode target (`43869468471`, artifact

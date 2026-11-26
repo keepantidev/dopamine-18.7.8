@@ -169,8 +169,8 @@ heap while the copy is in flight.
 
 ## B1 - No *upstream* kernel exploit for iOS 18.7.8 (22H352) on A12
 
-Severity: **critical** (hard gate) - the ranges now cover the target, but the
-exploit itself is still unvalidated on-device.
+Severity: **critical** (hard gate) - the target is covered only by `OurSword`,
+and that exploit is still unvalidated on-device.
 
 `-[DOExploitManager availableExploitsForType:EXPLOIT_TYPE_KERNEL]` was empty on
 the target, because every authored kernel exploit's range ended at or before
@@ -180,10 +180,13 @@ the target, because every authored kernel exploit's range ended at or before
 - kfd (landa/physpuppet/smith): up to 16.6.1
 - weightBufs: 15.2-15.5; multicast_bytecopy: 15.0-15.1.1
 
-This port adds one range, `18.7.8`, to ClearSword/DarkSword and registers
-OurSword for `18.7.8` only. The 18.7.2-18.7.7 window stays unclaimed on purpose:
-that is where the community reports A12 DarkSword being broken, and it was never
-verified here.
+The port first widened ClearSword/DarkSword to claim `18.7.8`; **that was
+reverted** after E27 showed their process-name oracle cannot work on XNU 11417
+and their loops never terminate (the app hung at "Exploiting Kernel" because
+ClearSword, priority 895, is what the app selected).  `OurSword` is now the only
+kernel exploit registered for `18.7.8`, so the app runs it.  The 18.7.2-18.7.7
+window stays unclaimed on purpose: that is where the community reports A12
+DarkSword being broken, and it was never verified here.
 
 What is now **BINARY-VERIFIED** on 22H352 (experiment-log E14, corrected in E17):
 

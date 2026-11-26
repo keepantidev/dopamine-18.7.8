@@ -29,24 +29,27 @@ class TestVersionCompare(unittest.TestCase):
         self.assertEqual(inf.compare_versions("15.2.0", "15.2"), 1)
 
 
-class TestTarget_covered_after_range_bump(unittest.TestCase):
-    """iOS 18.7.8 / A12 after widening ClearSword/DarkSword to 18.7.8.
+class TestTarget_covered_by_oursword(unittest.TestCase):
+    """iOS 18.7.8 / A12.
 
-    This only asserts *registration* (DPSupportedRanges coverage); it does NOT
-    assert the exploits actually work on 22H352 (kernel code is not byte-stable,
-    see research/experiment-log.md E11).
+    ClearSword and DarkSword keep their authored ranges (they end at 18.7.1);
+    their `DPSupportInclude` builds are iOS 26 betas, not 22H352.  Claiming
+    18.7.8 for them was reverted: both scan for the process name as the oracle
+    (E27), which cannot be adjacent to an inpcb on XNU 11417, and their search
+    loops never terminate - so they hung the app at "Exploiting Kernel".
+    OurSword is the only kernel exploit that claims 18.7.8.
     """
 
-    def test_upstream_kernel_exploits_now_cover_target(self):
+    def test_upstream_kernel_exploits_do_not_claim_target(self):
         ex = load(version="18.7.8", build="22H352")
         names = {e.name for e in inf.available(ex, "Kernel")}
-        self.assertIn("ClearSword", names)
-        self.assertIn("DarkSword", names)
+        self.assertNotIn("ClearSword", names)
+        self.assertNotIn("DarkSword", names)
 
-    def test_kernel_exploits_available(self):
+    def test_only_oursword_is_available(self):
         ex = load(version="18.7.8", build="22H352")
         kernel = {e.name for e in inf.available(ex, "Kernel")}
-        self.assertEqual(kernel, {"ClearSword", "DarkSword", "OurSword"})
+        self.assertEqual(kernel, {"OurSword"})
 
     def test_momentarius_ppl_supported(self):
         ex = load(version="18.7.8", build="22H352")
@@ -58,10 +61,10 @@ class TestTarget_covered_after_range_bump(unittest.TestCase):
         ex = load(version="18.7.8", build="22H352")
         self.assertTrue(inf.environment_is_supported(ex, True, "18.7.8"))
 
-    def test_report_says_yes_and_prefers_clear_sword(self):
+    def test_report_says_yes_and_prefers_oursword(self):
         report = inf.build_report(EXPLOITS, ctx("18.7.8", "22H352"))
         self.assertIn("isSupported = YES", report)
-        self.assertIn("preferred=ClearSword", report)
+        self.assertIn("preferred=OurSword", report)
 
 
 class TestOurSword_registration(unittest.TestCase):

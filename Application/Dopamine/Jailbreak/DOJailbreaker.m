@@ -47,7 +47,7 @@ int posix_spawnattr_set_registered_ports_np(posix_spawnattr_t * __restrict attr,
 // bricked and no restore/DFU is ever needed.
 // Set back to 0 for a normal jailbreak build.
 // ============================================================================
-#define DIAGNOSTIC_STOP_BEFORE_BOOTSTRAP 1
+#define DIAGNOSTIC_STOP_BEFORE_BOOTSTRAP 0
 
 #define kCFPreferencesNoContainer CFSTR("kCFPreferencesNoContainer")
 void _CFPreferencesSetValueWithContainer(CFStringRef key, CFPropertyListRef value, CFStringRef applicationID, CFStringRef userName, CFStringRef hostName, CFStringRef containerPath);

@@ -12,8 +12,8 @@ python tools/inspect_firmware.py --version 18.7.8 --build 22H352 \
 
 | Exploit | Type | Priority | Version range(s) | Devices | Build include/exclude |
 | --- | --- | --- | --- | --- | --- |
-| ClearSword | Kernel | 895 | 15.0-18.7.1; **18.7.8**; 26.0-26.0.1 | all | include 23B5044l, 23B5059e, 23B5064e |
-| DarkSword | Kernel | 890 | 15.0-18.7.1; **18.7.8**; 26.0-26.0.1 | all | include 23B5044l, 23B5059e, 23B5064e |
+| ClearSword | Kernel | 895 | 15.0-18.7.1; 26.0-26.0.1 | all | include 23B5044l, 23B5059e, 23B5064e |
+| DarkSword | Kernel | 890 | 15.0-18.7.1; 26.0-26.0.1 | all | include 23B5044l, 23B5059e, 23B5064e |
 | kfd `landa` | Kernel | 900 | 15.0-15.8.6; 16.0-16.6.1 | all | — |
 | kfd `physpuppet` | Kernel | 1000 | 15.0-15.7.3; 16.0-16.3.1 | all | — |
 | kfd `smith` | Kernel | 600 | 15.0-15.7.6; 16.0-16.5 | all | include 20G5026e |
@@ -29,12 +29,15 @@ Range endpoints are inclusive. `DPSupportInclude` only matters when the version
 is **already outside** every range (e.g. an iOS 26.1 beta build pinned by build
 string); `DPSupportExclude` only matters when the version is **inside** a range.
 
-Bolded ranges are the ones added by this port. 18.7.2-18.7.7 is deliberately
-claimed by nothing: that is the window the community reports as "A12 DarkSword
-broken", and its XNU state was never verified here. 18.7.7 and 18.7.8 ship the
-**same** kernel (`xnu-11417.140.69.706.9~1`, E17.1), so the 18.7.8 entry is
-not "newer than the breakage" - it is the same code the community already
-reports as broken on A12.
+The earlier port added a `18.7.8` range to ClearSword and DarkSword so the app
+would report the target as supported.  That claim was **reverted**: both use the
+process name as the discovery oracle, and E27 showed that on XNU 11417 the name
+cannot sit next to an inpcb (different kalloc zones), so neither can ever find
+its target on 18.7.8 - and their search loops never terminate, which hung the
+app at "Exploiting Kernel".  Only `OurSword` claims 18.7.8 now; the other two
+keep the ranges they were authored with.  18.7.2-18.7.7 stays claimed by
+nothing.  18.7.7 and 18.7.8 ship the **same** kernel
+(`xnu-11417.140.69.706.9~1`, E17.1).
 
 ### Where the kernel-side change actually is (E18)
 
@@ -383,7 +386,7 @@ not part of the patch**.
 
 | Type | Available? | Selected |
 | --- | --- | --- |
-| Kernel | YES | ClearSword (prio 895) - range `18.7.8..18.7.8`; DarkSword 890 and OurSword 700 also match. Upstream ranges `15.0-18.7.1` and `26.0-26.0.1` were left untouched |
+| Kernel | YES | OurSword (prio 700, A12, range `18.7.8..18.7.8`) - the only kernel exploit that claims 18.7.8. ClearSword 895 and DarkSword 890 keep their authored `15.0-18.7.1` / `26.0-26.0.1` ranges and no longer match |
 | PAC | n/a | not required (arm64e, iOS >= 15.2) |
 | PPL | YES | momentarius (range `15.0-26.0.1`, A12 supported) - the only PPL bypass in this tree that covers 18.7.8 (dmaFail ends at 16.5.1, Titan is A14+ only) |
 

@@ -2690,6 +2690,39 @@ Executed offline on `C:\Users\keepa\Downloads\kernelcache_diff\` (XS pair
 
 (2) Классификация 44 отличий окна гейта (по `func_align` выводу E30.4/E30.9): **21 `adrp`, 20 `bl`, 1 `b`, 2 `ldr`** (2 пары LDR со сменой оффсетов `0x638/0x640` → `0x6d8/0x6e0`, остальные — сдвиги внешних/данных адресов и целей ветвлений/вызовов). Это соответствует уже зафиксированному в E30.4; семантической эквивалентности пути без дополнительного анализа внешних целей/данных и границ не доказано.
 
+### E31 - the app was selecting the wrong exploit, and the build stopped itself (2026-11-26)
+
+Device report: the app does not get past "Exploiting Kernel".
+
+Two causes, both in the app layer, neither in the exploit code:
+
+1. **Selection.** The `18.7.8` range added to `ClearSword` (prio 895) and
+   `DarkSword` (prio 890) made
+   `-[DOExploitManager _findPreferredExploitForType:]` pick ClearSword on
+   A12/18.7.8; `OurSword` (700) was never run. Both of those modules discover
+   the socket by the **process name**, which E27 proved cannot be adjacent to
+   an `inpcb` on XNU 11417, and neither search loop terminates - so the app sat
+   in ClearSword's `while (true)` forever. The ranges are reverted
+   (`ClearSword`/`DarkSword` back to `15.0-18.7.1` and `26.0-26.0.1`), so
+   `OurSword` is the only kernel exploit that claims the target and the app
+   selects it.
+2. **The build stopped itself.** `DOJailbreaker.m` had
+   `#define DIAGNOSTIC_STOP_BEFORE_BOOTSTRAP 1`, which halts right after the
+   kernel exploit, the phys r/w primitive and privilege escalation, before any
+   bootstrap or `/private/preboot` write. A working exploit would therefore
+   never reach the jailbreak stages. It is set to `0`; the guarded code stays
+   for future diagnostics.
+
+`OurSword.m` also changed so a failed search is reported instead of killing the
+process: the physical-OOB search returns a status, the failure path stops the
+remap worker and returns `-1` from `exploit_init`, and stdout is line-buffered
+so the app's log view shows every stage. The 30 s search cap (checked once per
+round, so it cut a run after the first round) is raised to 600 s and each round
+prints its number and elapsed time.
+
+Nothing here changes device viability: the physical-OOB acquisition is still
+the open premise.
+
 ## Not done (explicitly)
 
 - No exploit has been run, on device or otherwise.  The chain has been run
@@ -2733,7 +2766,10 @@ Executed offline on `C:\Users\keepa\Downloads\kernelcache_diff\` (XS pair
   hardcodes is the one every build produces.  What remains is not static: the
   physical-OOB acquisition is a device property, and only a device run can
   settle it.
-- No upstream support ranges were widened beyond `18.7.8`.
+- The `18.7.8` range that had been added to ClearSword/DarkSword was reverted
+  (E31): those two cannot find their target on this kernel and their loops
+  never terminate, so claiming the target made the app hang on the wrong
+  module. `OurSword` keeps its `18.7.8`-only range.
 - Disassembly-level verification WAS performed (E14, E17): the XNU TUs the
   technique touches are unchanged in *behaviour* between 18.7.1 and 18.7.8
   (only struct-field offsets moved, E17.4), the PPL text is unchanged
