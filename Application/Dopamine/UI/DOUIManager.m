@@ -215,7 +215,7 @@
     [self.logRecord addObject:log];
 
     BOOL isDebug = self.logView.class == DODebugLogView.class;
-    if (debug && !isDebug) {
+    if (debug && !isDebug && !self.showExploitLogs) {
         [_logLock unlock];
         return;
     }

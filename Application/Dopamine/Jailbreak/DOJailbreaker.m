@@ -205,7 +205,13 @@ typedef NS_ENUM(NSInteger, JBErrorCode) {
     
     [[DOUIManager sharedInstance] sendLog:[NSString stringWithFormat:DOLocalizedString(@"Exploiting Kernel (%@)"), kernelExploit.name] debug:NO];
     if ([kernelExploit load] != 0) return [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedLoadingExploit userInfo:@{NSLocalizedDescriptionKey:[NSString stringWithFormat:@"Failed to load kernel exploit: %s", dlerror()]}];
-    if ([kernelExploit run] != 0) return [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedExploitation userInfo:@{NSLocalizedDescriptionKey:@"Failed to exploit kernel"}];
+    // The physical-OOB search can run for minutes; show the exploit's stdout in
+    // the normal log view so the screen reports progress instead of looking
+    // frozen.
+    [DOUIManager sharedInstance].showExploitLogs = YES;
+    int exploitResult = [kernelExploit run];
+    [DOUIManager sharedInstance].showExploitLogs = NO;
+    if (exploitResult != 0) return [NSError errorWithDomain:JBErrorDomain code:JBErrorCodeFailedExploitation userInfo:@{NSLocalizedDescriptionKey:@"Failed to exploit kernel"}];
     
     jbinfo_initialize_boot_constants();
     libjailbreak_translation_init();

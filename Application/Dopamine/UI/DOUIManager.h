@@ -22,6 +22,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) NSString *bootlogoPath;
 @property (nonatomic, retain) NSObject<DOLogViewProtocol> *logView;
 @property (atomic, retain) NSMutableArray<NSString*> *logRecord;
+// While the kernel exploit runs, its stdout lines are shown in the normal log
+// view (not only the debug one), so a multi-minute OOB search is visible
+// instead of looking like a freeze.
+@property (nonatomic) BOOL showExploitLogs;
 
 + (instancetype)sharedInstance;
 
