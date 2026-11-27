@@ -221,10 +221,11 @@
     }
         
     
-    if (update) {
-        if ([self.logView respondsToSelector:@selector(updateLog:)]) {
-            [self.logView updateLog:log];
-        }
+    // update is only a hint: the lyrics view can replace its last line, the
+    // debug view cannot and must still append the line, otherwise every
+    // exploit line is recorded but never shown.
+    if (update && [self.logView respondsToSelector:@selector(updateLog:)]) {
+        [self.logView updateLog:log];
     }
     else {
         [self.logView showLog:log];
