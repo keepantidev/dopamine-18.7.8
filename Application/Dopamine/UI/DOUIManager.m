@@ -300,7 +300,9 @@
 {
     [self observeFileDescriptor:STDOUT_FILENO withCallback:^(char *line) {
         NSString *str = [NSString stringWithUTF8String:line];
-        [self sendLog:str debug:YES];
+        // While the kernel exploit runs, keep one status line updating in place
+        // instead of pushing a new log view item for every progress line.
+        [self sendLog:str debug:YES update:self.showExploitLogs];
     }];
     
     [self observeFileDescriptor:STDERR_FILENO withCallback:^(char *line) {
