@@ -1,6 +1,6 @@
 //
 //  DOSettingsController.m
-//  Havoc
+//  Dopamine
 //
 //  Created by tomt000 on 08/01/2024.
 //
@@ -310,7 +310,7 @@
                 if (hideJailbreakButtonShown) {
                     // The "Hide Jailbreak" button should be shown
                     // - When jailbroken
-                    // - When Havoc is installed by TrollStore and the jailbreak is not hidden yet
+                    // - When Dopamine is installed by TrollStore and the jailbreak is not hidden yet
                     PSSpecifier *hideUnhideJailbreakSpecifier = [PSSpecifier preferenceSpecifierNamed:@"" target:self set:defSetter get:defGetter detail:nil cell:PSStaticTextCell edit:nil];
                     [hideUnhideJailbreakSpecifier setProperty:[DOButtonCell class] forKey:@"cellClass"];
                     [hideUnhideJailbreakSpecifier setProperty:buttonHeight forKey:@"height"];
@@ -329,7 +329,7 @@
                 if (!envManager.isJailbroken && envManager.isInstalledThroughTrollStore) {
                     // The "Remove Jailbreak" button cannot show when being jailbroken since pressing it would kinda be russian roulette
                     // It might work, it might not and panic your device and leave it in a half uninstalled state
-                    // So this button is only for when you're not jailbroken and have Havoc installed with TrollStore
+                    // So this button is only for when you're not jailbroken and have Dopamine installed with TrollStore
                     // The only supported uninstallation flow without TrollStore is to reboot and "rejailbreak" with "Remove Jailbreak" toggle enabled
                     PSSpecifier *removeJailbreakSpecifier = [PSSpecifier preferenceSpecifierNamed:@"" target:self set:defSetter get:defGetter detail:nil cell:PSStaticTextCell edit:nil];
                     [removeJailbreakSpecifier setProperty:@"Button_Remove_Jailbreak" forKey:@"title"];

@@ -1,6 +1,6 @@
 //
 //  GlobalAppearance.m
-//  Havoc
+//  Dopamine
 //
 //  Created by Lars Fröder on 10.10.23.
 //

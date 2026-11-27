@@ -1,6 +1,6 @@
 //
 //  main.m
-//  Havoc
+//  Dopamine
 //
 //  Created by Lars Fröder on 23.09.23.
 //
@@ -26,7 +26,7 @@ int main(int argc, char * argv[]) {
     }
     
     if (argc >= 2) {
-        // Legacy, called by Havoc 1.x before initiating a jbupdate
+        // Legacy, called by Dopamine 1.x before initiating a jbupdate
         // As updating from 1.x to 2.x is unsupported, just initiate a device reboot
         if (!strcmp(argv[1], "prepare_jbupdate")) {
             [[DOEnvironmentManager sharedManager] reboot];

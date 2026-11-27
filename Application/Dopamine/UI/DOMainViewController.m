@@ -1,6 +1,6 @@
 //
 //  DOMainViewController.m
-//  Havoc
+//  Dopamine
 //
 //  Created by tomt000 on 08/01/2024.
 //
@@ -74,7 +74,7 @@
     }
 
     //Header
-    DOHeaderView *headerView = [[DOHeaderView alloc] initWithImage: [UIImage imageNamed:@"Havoc"] subtitles: @[
+    DOHeaderView *headerView = [[DOHeaderView alloc] initWithImage: [UIImage imageNamed:@"Dopamine"] subtitles: @[
         [DOGlobalAppearance mainSubtitleString:[[DOEnvironmentManager sharedManager] versionSupportString]],
         [DOGlobalAppearance secondarySubtitleString:DOLocalizedString(@"Credits_Made_By")],
     ]];

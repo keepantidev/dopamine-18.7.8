@@ -1,6 +1,6 @@
 //
 //  DOLicenseViewController.m
-//  Havoc
+//  Dopamine
 //
 //  Created by tomt000 on 13/02/2024.
 //
@@ -77,7 +77,7 @@
 {
     return @[
         @{
-            @"name": @"Havoc X",
+            @"name": @"Dopamine X",
             @"file": @"LICENSE"
         },
         @{
