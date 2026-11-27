@@ -3253,3 +3253,88 @@ a normal socket.
   device-level viability is still UNCONFIRMED.
 - No on-device testing at all (the user's iPhone XS on 18.7.8 is their daily
   phone; a boot-loop would be unrecoverable without a computer restoring it).
+
+## E37 - CVE hunt across 18.7.9/18.7.10/18.7.11/18.7.12 (kernel diff)
+
+Device log confirmed OurSword dead end-to-end: 15 rounds, 947597 offsets
+(~14.8 GB), 77985 copy faults, **0 OOB reads** — every caught remap aborts
+pwritev with EINVAL (errno 22). Physical-OOB technique cannot produce a
+primitive on 22H352; tuning is exhausted (E33 confirmed on-device).
+
+### Release inventory (what is still vulnerable on 18.7.8 = xnu .706.9)
+
+- **18.7.9 (22H355, xnu .706.24)**: ~9 Kernel CVEs incl.
+  CVE-2026-28972 (OOB write, app->kernel mem), CVE-2026-28951 (app->root,
+  theevilbit), CVE-2026-28897 (kernel mem read), CVE-2026-28952 (int
+  overflow), CVE-2026-28986 (race), CVE-2026-43654/28987 (leaks).
+- **18.7.10 (22H374, xnu .706.66)**: ~20 Kernel CVEs incl.
+  CVE-2026-43778 (UAF->corrupt kernel mem), CVE-2026-43724 (write kernel
+  mem), CVE-2026-64717 (race->corrupt), CVE-2026-64749 (corrupt),
+  CVE-2026-64744/64709 (leaks), CVE-2026-39868 (DTrace - CLOSED, no dev
+  nodes on device), CVE-2026-43810 (remote). Plus component bugs:
+  **CVE-2026-64747 AVEVideoEncoder: "app may execute arbitrary code with
+  kernel privileges", buffer overflow, size validation** and
+  CVE-2026-64762 (OOB read), CVE-2026-64725 Audio OOB write,
+  CVE-2026-64695 APFS remote.
+- **18.7.11 (22H384)**: only 3 CVEs (CoreGraphics exploited-in-wild OOB
+  write, Audio, CoreMedia) - XNU identical to 18.7.10 (.706.66).
+- **18.7.12 (22H390)**: only BT/AirPlay/rapportd - nothing app-reachable.
+
+### E37.1 - TU sweep 18.7.8 -> 18.7.9 (kc_1878_xs vs kc_22H355)
+
+85/427 TUs differ. Guard-level census (func_census.py) verdicts:
+- uipc_mbuf.c: +7 guards incl. 5x b.hi - REAL added bounds checks
+- uipc_socket.c: +2 guards (b.ne/b.eq, cmp x2)
+- packet_copy.c: +11 guards incl. 10x b.hi - REAL added bounds checks
+- vfs_syscalls.c: guards DECREASED - refactor, not a fix
+- pathindex.c, syscallmask.c, sandbox.c: guard/compare multisets IDENTICAL
+  - pure code-motion, NOT fixes (kills CVE-2026-28951 suspicion there)
+
+### E37.2 - Candidate for CVE-2026-28972: sbcreatecontrol ccmp bypass
+
+Changed pair 0xfffffff00836aa20 (sbcreatecontrol) and
+0xfffffff00836ac10 (sbcreatecontrol_mbuf) in uipc_socket2.c
+(VERIFY IS_P2ALIGNED @ line ~2001). 18.7.8 uses
+`cmp dst,end; ccmp remaining,size,#flags,ls` - if dst already OOB the
+size check is SKIPPED (ccmp forces flags) -> memcpy OOB. 18.7.9 replaced
+with unconditional cmp+b.hi range checks. All 22 callers pass small
+FIXED sizes (1-20B) - size is not the vector; trigger needs m_len state
+corruption first. Content written is kernel structs (pktinfo/SCM_RIGHTS),
+not arbitrary. WEAK primitive - parked.
+
+### E37.3 - PRIME LEAD: CVE-2026-64747 AppleAVE2 integer overflow
+
+kext_func_diff AppleAVE2, 18.7.8 (.706.9) -> 18.7.10 (.706.66):
+2185/2288 funcs identical, 103 changed. Pattern: many small funcs grew
+several-fold. Key pair:
+- 18.7.8 0xfffffff008874038 (72B): bare `mul w8,w8,w9` / `mul w9,w9,w10`
+  computing align32(w1)*ceil(w2/32) and align16(w1)*ceil(w2/16), selected
+  by mode w0, then +0xfff & ~0xfff -> page-rounded alloc size. NO overflow
+  check.
+- 18.7.10 0xfffffff008874058 (520B): same math + `lsr product,#0x1b` /
+  `lsr product,#0x1a` overflow detection + error paths. This is exactly
+  "improved size validation" = CVE-2026-64747.
+
+Callers (3, per-format variants): 0x88b6580, 0x88f9a58, 0x89743bc.
+Each calls 4 sibling size helpers (0x88740d4/0e0/020/038) storing results
+at ctx+0xd8/0xdc/0x108/0x10c. Session ctx x21 has dims at +0xe28/+0xe2c,
+filled from user-client session-create = VideoToolbox params. Constants
+0x8000/0x10000 seen in kext (possible dim caps, unconfirmed).
+
+Impact model: width*height-ish product in int32 wraps -> undersized
+kernel buffer -> encoder writes real frame data OOB -> kernel heap
+corruption. Apple rates it "arbitrary code with kernel privileges".
+Present on ALL of 18.7.2-18.7.9 (fixed only in 18.7.10).
+
+Reachability: VideoToolbox VTCompressionSession / AVAssetWriter is public
+encrypted-usable API for sandboxed apps (all camera apps use it). The
+AppleAVE2 user client path needs on-device confirmation.
+
+### Next
+
+- PoC: VTCompressionSessionCreate with CMVideoFormatDescription of
+  extreme dims (target product >= 2^27 in the checked formula; try
+  65536x65536 and asymmetric combos), then encode a frame. Watch for
+  panic/OOB. Add as recon path in OurSword or standalone test IPA.
+- If dims are capped upstream, hunt the OTHER 102 changed AppleAVE2
+  funcs and the 18.7.10 Kernel CVEs (43778 UAF, 64717 race).
