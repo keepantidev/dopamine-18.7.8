@@ -1,6 +1,6 @@
 //
 //  DOCreditsViewController.m
-//  Dopamine
+//  Havoc
 //
 //  Created by tomt000 on 08/01/2024.
 //
@@ -28,14 +28,14 @@
         _specifiers = [self loadSpecifiersFromPlistName:@"Credits" target:self];
 
         PSSpecifier *headerSpecifier = _specifiers[0];
-        [headerSpecifier setProperty:[NSString stringWithFormat:@"Dopamine X %@ - %@", [DOEnvironmentManager sharedManager].appVersionDisplayString, DOLocalizedString(@"Menu_Credits_Title")] forKey:@"title"];
+        [headerSpecifier setProperty:[NSString stringWithFormat:@"Havoc X %@ - %@", [DOEnvironmentManager sharedManager].appVersionDisplayString, DOLocalizedString(@"Menu_Credits_Title")] forKey:@"title"];
     }
     return _specifiers;
 }
 
 - (void)openSourceCode
 {
-    [[UIApplication sharedApplication] openURL:[NSURL URLWithString:@"https://github.com/opa334/Dopamine"] options:@{} completionHandler:nil];
+    [[UIApplication sharedApplication] openURL:[NSURL URLWithString:@"https://github.com/opa334/Havoc"] options:@{} completionHandler:nil];
 }
 
 - (void)openDiscord
