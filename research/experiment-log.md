@@ -2767,6 +2767,42 @@ reads), but the scan had not found our `inpcb` before the crash. The next run
 has to show whether the success count grows across rounds and whether a
 candidate (`pcbStartOffset` / `targetInpGencnt`) ever appears.
 
+### E33 - device run of r12: the race fires, the kernel aborts every write (2026-11-27)
+
+A12 / 18.7.8 (22H352), r12 (`3.0.10~6d07f2`). Round 1 scanned 8 x 8192 offsets in
+71 s and produced:
+
+```
+[i] pwritev fault #1 at seek 0: errno 22, marker 0x7e295a8b5d9f55fd
+...
+[i] mapping 0: 256/8192 offsets, elapsed 1s, successes 0, faults 43
+...
+[i] search round 2 (elapsed 71s, 0 successful OOB reads, 5895 copy faults, ...)
+[-] OOB search timeout inside mapping 0 after 4864 offsets
+```
+
+Three facts:
+
+1. **The race fires.** 5,895 of 65,536 offsets (9%) had `pwritev` fail, so the
+   remap and the copy do overlap. The seq_cst handshake, the user-interactive
+   QoS on the remap thread and the phase sweep did their job.
+2. **Every caught remap aborts the write with `EINVAL` (22), not `EFAULT` (14).**
+   The kernel validates the write and rejects it when the mapping changed under
+   it; the file is never updated, so the read-back is the file's original
+   marker content (`0x7e295a8b5d9f55fd`), never kernel memory.
+3. **Zero OOB reads** in 65,536 attempts, i.e. the window in which the copy
+   would follow M0's contiguity assumption into M1's pages does not exist in
+   this kernel's write path - it validates first and aborts.
+
+This matches the community report that the technique broke on A12 from 18.7.2
+(same XNU build as 18.7.8) far better than the oracle hypothesis did: the
+socket side was never reached, because the physical-OOB half cannot produce a
+single byte. The E30 "flags gate" work was pointing at this path.
+
+Consequence: `OurSword` cannot produce a kernel primitive on 18.7.8 by tuning
+timing, retries or buffering. It needs a different bug, or an iOS build where
+the caught race still yields a partial copy.
+
 ## Not done (explicitly)
 
 - No exploit has been run, on device or otherwise.  The chain has been run
