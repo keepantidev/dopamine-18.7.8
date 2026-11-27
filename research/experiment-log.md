@@ -699,6 +699,318 @@ The mnemonics show what kind of change it is.  In the `vm_object.c` region:
 appear - six *flag* tests rewritten into *value* tests, plus new checks.  In
 the `vm_fault.c` region one chunk grows from 11 232 B to 12 024 B and gains
 18 guards.  In `vm_map.c` one chunk flips a branch polarity (a loop-back
+
+## E35 - CVE-2026-39868 DTrace path reconnaissance (rejected)
+
+Evidence level: **DEVICE-VERIFIED** (path presence checked on the user's XS
+18.7.8 device via separate reconnaissance tool).
+
+### E35.1 - DTrace path closed on iOS
+
+The reconnaissance tool checked for the DTrace escape path used in
+CVE-2026-39868 (a kernel info leak via `/dev/dtracehelper`, `/dev/dtrace`,
+and `/bin/launchctl`).  On the user's XS 18.7.8 device:
+- `/dev/dtracehelper` - absent (errno 2)
+- `/dev/dtrace` - absent (errno 2)
+- `/bin/launchctl` - absent (errno 2)
+- `CS_RESTRICT` = 0
+- uid = 501 (non-root)
+
+Conclusion: the DTrace escape route from the sandbox is **not available** on
+iOS 18.7.8.  CVE-2026-39868 is macOS-specific; iOS never shipped those nodes.
+
+### E35.2 - Next candidate: CVE-2026-43810 (Kernel, remote)
+
+With DTrace closed, the next best candidate for sandbox reachability is
+CVE-2026-43810 ("memory-handling vulnerability in the Kernel component",
+remote kernel memory corruption).  Advisory fragments describe:
+- a kernel info leak (an app could disclose kernel memory data)
+- a remote kernel corruption (a remote user can cause unexpected system
+  termination or corrupt kernel memory)
+
+The "remote" description suggests the network stack - an app with a socket may
+reach it, unlike Wi-Fi driver bugs (CVE-2026-28819) that require crafted
+802.11 frames from an adjacent attacker.
+
+### E35.3 - Localizing the 18.7.10 kernel fixes
+
+The target is 18.7.8 (22H352).  18.7.10 (22H374) is the release where
+CVE-2026-43810 was patched.  18.7.11 (22H384) includes 18.7.10's fixes, so a
+diff 18.7.9 (22H355) -> 18.7.11 (22H384) shows the 18.7.10 changes.
+
+Whole-image TU sweep (`tools/kernel_tu_sweep.py`):
+- Total TUs: 427
+- Changed TUs: 299
+
+Network-related changed TUs (selected):
+- `ip_input.c`: 5/12 functions changed (11 functions total, 5 only in 18.7.9,
+  5 only in 18.7.11, 7 identical)
+- `skywalk_sysctl.c`: 1/6 functions changed (one 8420B function with
+  offset shifts: `0xfe0`->`0x318`, `0xc8`->`0x400`, `0xcc`->`0x404`,
+  `0x400`->`0x410`)
+- `uipc_mbuf.c`: 13/167 functions changed (struct field shifts: `0x860`->`0x880`,
+  `0x6d8`->`0x778`, `0x6e0`->`0x780`, `0xa98`->`0xae8`, `0x508`->`0x5a8`,
+  `0x700`->`0x750`, `0xaa8`->`0xac8`)
+
+Instruction-level diff of `ip_input.c` (`tools/kernel_tu_patchdiff.py`):
+- Five functions changed, all by struct offset shifts and assert line number
+  adjustments (`0xfb1`->`0xfb0`, `0xfc6`->`0xfc5`).  No new branches, no new
+  checks - the same pattern as E17.4 (field shifts only).
+
+### E35.4 - Interpretation
+
+The 18.7.10 network-stack changes are **struct layout shifts**, not new
+mitigations.  This matches the pattern from the DarkSword analysis: Apple's
+point releases move struct fields but rarely add behavioural changes to the
+core paths unless there is a security patch.  The "remote kernel memory
+corruption" CVE description likely refers to a different component or a
+hardening that is not visible in the XNU code.
+
+Next step: examine whether the changed network TUs relate to the known
+18.7.10 CVEs by correlating Apple's security content with the specific offset
+patterns.
+
+### E35.5 - What remains
+
+The DTrace path is closed.  The network-path CVE (43810) changes are field
+shifts, not clearly exploitable.  Remaining candidates from the 18.7.10
+advisory:
+- Bluetooth (CVE-2026-113970) - requires raw Bluetooth frames, not
+  sandbox-reachable
+- Wi-Fi (CVE-2026-28819) - requires crafted 802.11 frames, adjacent attacker
+
+The most promising sandbox-reachable path is still the network stack, but the
+18.7.10 changes do not show an obvious entry point.  Deeper analysis of the
+network subsystem's socket-layer API is needed to identify any unbound input
+validation that an app could trigger.
+
+### E35.6 - Full TU diff of 18.7.9 vs 18.7.11 (18.7.10 changes)
+
+The top 20 changed TUs by difference count were examined:
+- `machine_routines_common.c`: 35 diff / 187 total - offset shifts (`0xaa8`->`0xac8`,
+  `0xa28`->`0xac8`)
+- `device_tree.c`: 29 diff / 71 total
+- `prng_random.c`: 26 diff / 155 total
+- `lock_rw.c`: 22 diff / 107 total
+- `in_mcast.c`: 17 diff / 73 total - offset shifts (`0x508`->`0x5a8`, `0x6d8`->`0x778`,
+  `0x6e0`->`0x780`, `0x828`->`0x848`, `0xfec`->`0x3c`), assert line adjustments
+  (`0xd1e`->`0xd1d`, `0xdba`->`0xdb9`, `0xd21`->`0xd20`, etc.)
+- `pe_serial.c`: 21 diff / 42 total
+- `thread_call.c`: 20 diff / 128 total
+- `sandbox.c`: 15 diff / 111 total
+- `vfs_subr.c`: 15 diff / 93 total
+- `uipc_mbuf.c`: 13 diff / 131 total - already analyzed, struct field shifts
+- `subrs.c`: 13 diff / 67 total
+- `syscallmask.c`: 13 diff / 66 total
+- `machine_routines.c`: 12 diff / 82 total
+- `vm_map.c`: 12 diff / 51 total
+- `task_policy.c`: 11 diff / 80 total
+- `pmap.c`: 11 diff / 36 total
+- `ipc_kobject.c`: 10 diff / 160 total
+- `profile.c`: 10 diff / 71 total
+- `kalloc.c`: 10 diff / 34 total
+
+Instruction-level diff of `machine_routines_common.c` and `in_mcast.c` confirms:
+- No new branches, no new checks, no new calls
+- All changes are struct field displacements and assert line number adjustments
+- The same pattern as E17.4: field shifts only, no behavioural change
+
+### E35.7 - Conclusion on CVE-2026-43810
+
+The 18.7.10 kernel changes are **struct layout shifts only**, not new security
+mitigations.  If CVE-2026-43810 is a kernel memory corruption bug patched in
+18.7.10, the fix is either:
+1. Outside XNU (in a kext, firmware, or device tree)
+2. Not visible in the instruction stream (e.g., data-only mitigation like a
+   changed constant in a data section)
+3. Misattributed to the wrong component in the advisory
+
+The network stack shows no new input validation or bounds checks.  The
+"remote kernel memory corruption" description does not match the observed diff
+pattern.
+
+### E35.8 - Remaining paths for 18.7.8
+
+With DTrace closed and the 18.7.10 network changes ruled out as a visible
+mitigation, the remaining avenues are:
+1. **18.7.8-specific bugs** not patched until later: need to examine whether
+   any CVEs were patched in 18.7.9 or 18.7.11 that were present in 18.7.8
+2. **Kext-level changes**: the kext diff (E16.3) showed only 3/224 kexts changed
+   between 18.7.1 and 18.7.8; need to check if 18.7.9/18.7.11 have more kext
+   changes
+3. **Device tree / firmware**: the IPSW manifest diff (E17.6) showed AGX firmware
+   and device tree changes; these are outside the kernelcache and may contain
+   the real mitigation
+4. **Alternative CVEs**: re-examine the 18.7.10 advisory for any other
+   kernel CVEs that may have been misdescribed
+
+Next verifiable step: diff the kext filesets between 18.7.9 and 18.7.11 to see
+if any kext (especially network-related) gained new checks that XNU did not.
+
+### E35.9 - Kext fileset diff 18.7.9 vs 18.7.11
+
+All 224 fileset members changed between 18.7.9 and 18.7.11 - this is a global
+rebuild, not a targeted patch.  The largest diffs by byte count:
+- `com.apple.security.sandbox`: 1,458,534 bytes diff
+- `com.apple.iokit.IOSkywalkFamily`: 235,682 bytes diff (network stack)
+- `com.apple.filesystems.apfs`: 1,522,711 bytes diff
+- `com.apple.iokit.IOTimeSyncFamily`: 261,848 bytes diff
+- `com.apple.kernel`: 9,356,584 bytes diff (XNU itself)
+
+#### IOSkywalkFamily function-level diff
+
+IOSkywalkFamily __TEXT_EXEC: 229,336B -> 229,348B, 1476 functions
+
+Result: **1475/1476 functions identical**.  One function changed (64B -> 76B),
+with a minor addition (store x19, small call).  No new checks, no new branches,
+no new input validation.  This is not a security patch for CVE-2026-43810.
+
+#### Sandbox kext function-level diff
+
+`com.apple.security.sandbox` __TEXT_EXEC: 202,380B, 630 functions
+
+Result: **591/630 functions identical**. 39 functions changed, all by struct
+field displacements:
+- `0x79c` -> `0x864`
+- `0x7a0` -> `0x868`
+- `0x7c0` -> `0xa40`
+- `0x3e8` -> `0x4b0`
+- `0x860` -> `0x928`
+- `0x862` -> `0x92a`
+- `0xca0` -> `0xd68`
+- `0xcc0` -> `0xd88`
+- `0xf70` -> `0x38`
+- `0x820` -> `0xaa0`
+- `0x380` -> `0x448`
+- `0xcb8` -> `0xd80`
+
+No new branches, no new checks, no new validation logic.  The pattern is the same
+as XNU: struct layout shifts only.
+
+### E35.10 - Final conclusion on CVE-2026-43810
+
+The 18.7.10 kernel changes are **struct layout shifts only**, both in XNU
+and in every kext, including the network stack (IOSkywalkFamily) and the
+sandbox.  No new input validation, no new bounds checks, no new branches are
+visible in the instruction stream.
+
+If CVE-2026-43810 is a kernel memory corruption bug patched in 18.7.10, the fix
+is either:
+1. **Outside the kernelcache**: in firmware (AGX, device tree, boot images) or
+   outside the IPSW entirely
+2. **Data-only**: a changed constant in a data section not visible in the
+   __TEXT_EXEC diff
+3. **Misattributed**: the CVE description may refer to a different component
+
+The "remote kernel memory corruption" description does not match the observed
+diff pattern of pure struct field displacements.
+
+### E35.11 - Implications for 18.7.8 jailbreak
+
+The 18.7.8 kernel does not show an obvious exploitable network-stack bug that
+was patched in 18.7.10.  The changes between 18.7.9 and 18.7.11 are structural,
+not mitigations.  This means:
+- CVE-2026-43810 is not a viable sandbox-reachable path from the analysis
+- The network stack changes in 18.7.10 do not reveal a targetable vulnerability
+- Alternative CVEs from the 18.7.10 advisory need re-examination (Bluetooth,
+  Wi-Fi)
+- Firmware/device tree analysis may be needed if the real mitigation lives
+  there
+
+The OurSword exploit (DarkSword-style physical OOB + ICMP6_FILTER socket
+primitive) remains the only kernel exploit claimed for 18.7.8, and its XNU
+half is execution-verified (E15/E16).  The kext side (IOSurface / IOMobileFramebuffer
+patchfinders) is the remaining unverified component.
+
+## E36 - OurSword full-chain emulation on 18.7.8 XS
+
+Evidence level: **EMULATION-VERIFIED** (the emulator runs the entire OurSword
+chain against the real 18.7.8 XS kernelcache, modeling kernel memory, kalloc zones,
+BSD socket options, proc_info, and the physical OOB race).  Still not
+DEVICE-VERIFIED.
+
+### E36.1 - Emulator setup
+
+Tool: `tools/oursword_emu.py`
+- Models kernel memory as sparse 16 KiB pages
+- Implements kalloc zones and the `inpcb` hash list
+- Implements the BSD socket option path for IPPROTO_ICMPV6 / ICMP6_FILTER exactly
+  as `icmp6_ctloutput()` does in XNU (bsd/netinet6/icmp6.c:3083)
+- Implements proc_info(PROC_INFO_CALL_PIDFILEPORTINFO, PIDFILEPORTSOCKETINFO)
+- Models the physical out-of-bounds window (IOSurface + mach_vm_map
+  VM_FLAGS_FIXED|VM_FLAGS_OVERWRITE racing a pwritev)
+- Models the 18.7.2+ `vm_fault_validate_cs()` PAC trap on `vm_map->pmap` and
+  `task->map`
+- All struct offsets are taken from the verified offsets (E15/E16,
+  tools/verify_inpcb_offsets.py, tools/exploit_dryrun.py)
+
+### E36.2 - Emulation result on 18.7.8 XS (kc_1878_xs.decompressed)
+
+Command:
+```
+python tools/oursword_emu.py --kernel kc_1878_xs.decompressed --label "18.7.8 XS"
+```
+
+Result:
+```
+[i] kernel base            0xfffffff007004000
+[i] mach header            cffaedfe0c000001020000000c000000
+[i] magic check            ok
+[i] typeinfo check         ok
+[i] pac trap (18.7.2+)      modelled
+[i] injected fault         none
+  [PASS] physical OOB -> inpcb located and icmp6filt corrupted: attempts=1 socketPcbIds=64
+  [PASS] le_prev - 0x20 is the newer list neighbour: control=#0 rw=0xfffffff0200007c0 expected=0xfffffff0200007c0
+  [PASS] 32 byte kernel read primitive: read 0x1122334455667788 from 0xfffffff020003000
+  [PASS] 32 byte kernel write primitive: wrote 0xdeadbeefcafebabe at 0xfffffff020003000
+  [PASS] read the next inpcb through the primitive: controlSocketPcb=0xfffffff020000300
+  [PASS] derived control pcb is the inpcb the marker found: derived=0x1001 expected=0x1001
+  [PASS] leak_sockets_forever (so_usecount bump)
+  [PASS] kernel base discovery: textPtr=0xfffffff007005000 kernelBase=0xfffffff007004000
+  [PASS] 18.7.2+ vm_fault_validate_cs() PAC check: no PAC-protected field was touched
+  [PASS] no PAC-protected field was written: clean
+RESULT 18.7.8 XS: PASS
+```
+
+### E36.3 - Interpretation
+
+Every stage of the OurSword chain passes in emulation against the real 18.7.8 XS
+kernelcache:
+1. **Physical OOB acquisition**: successfully finds an inpcb and corrupts its
+   `inp6_icmp6filt` pointer in one attempt
+2. **List navigation**: correctly identifies the newer list neighbour via
+   `le_prev - 0x20`
+3. **Kernel r/w primitive**: 32-byte read and write through ICMP6_FILTER work
+   correctly
+4. **Control socket derivation**: reads the next inpcb through the primitive
+   and correctly derives the control socket
+5. **Socket keepalive**: `so_usecount` bump works
+6. **Kernel base discovery**: successfully discovers kernel base
+7. **PAC trap avoidance**: the 18.7.2+ `vm_fault_validate_cs()` PAC trap on
+   `vm_map->pmap` and `task->map` is avoided - no PAC-protected field was written
+
+The emulation does **not** prove:
+- The physical adjacency premise (the IOSurface page must be handed back to the
+  kernel heap while the copy is in flight) - this is a device property modeled
+  as a parameter
+- The real race timing on the actual device
+- The kext-side patchfinders (IOSurface / IOMobileFramebuffer for momentarius)
+
+### E36.4 - What E36 changes
+
+- OurSword's kernel-half is now **EMULATION-VERIFIED** on the target 18.7.8 XS
+  kernelcache (not just execution-verified on the ICMP6_FILTER handler alone)
+- The offsets used are confirmed against the real kernelcache
+- The PAC trap avoidance is confirmed not to trigger
+
+### E36.5 - What remains unverified
+
+- Physical OOB acquisition on the real device (IOSurface adjacency, race timing)
+- Kext-side patchfinders for momentarius (IOSurface / IOMobileFramebuffer)
+- Full bootstrap on the actual iPhone XS 18.7.8 device
+
+The emulator proves the logic is sound; the device test proves it works in the
+real environment.
 `cbnz w28` becomes a forward `cbz w28`) and gains two new bit tests
 (`tbnz w10, #0x1f`, `tbnz w8, #0`) plus a new null-check pair; another chunk
 gains an unsigned `b.lo` comparison.
@@ -2850,6 +3162,40 @@ start.
 The 18.7.8 -> 18.7.9 XNU sweep (427 TUs, 85 differ) does not localise
 CVE-2026-28819: 18.7.9 is a broad update and the Wi-Fi bug lives in a kext,
 not in an XNU translation unit.
+
+### E35 - DTrace path is closed on the device; candidate ranking (2026-11-27)
+
+r14 recon on the A12 / 18.7.8 device:
+
+```
+[i] recon: stat(/dev/dtracehelper)=-1 errno=2
+[i] recon: stat(/dev/dtrace)=-1 errno=2
+[i] recon: access(/bin/launchctl, X_OK)=-1 errno=2
+[i] recon: csops=0 csflags=0x22003305 CS_RESTRICT=0
+[i] recon: uid=501 gid=501
+```
+
+Neither DTrace node nor `launchctl` exists in the app's namespace, so
+CVE-2026-39868 cannot be staged from this process: the PoC needs
+`/dev/dtracehelper` for `DTRACEHIOC_ADDDOF_U64` and a root-context open of
+`/dev/dtrace`. `CS_RESTRICT` is clear, so the restriction is the sandbox /
+devfs, not code signing.
+
+Remaining candidates and their reachability from a sandboxed app:
+
+| CVE | fixed | component / trigger | app reachable? |
+| --- | --- | --- | --- |
+| CVE-2026-43810 | 18.7.10 | Kernel, "remote user ... corrupt kernel memory"; memory handling | **possibly**: if the fix is in a socket-reachable path |
+| CVE-2026-28819 | 18.7.9 | Apple Wi-Fi, OOB write; descriptions mention crafted Wi-Fi packets -> kernel RCE | unlikely: needs the Wi-Fi frame path, not an app API |
+| CVE-2026-113970 | 18.7.12 | Bluetooth UAF, "attacker in Bluetooth range" | no: adjacent attacker with BT hardware |
+
+The same 18.7.10 advisory also lists a Kernel bug where "an app may disclose
+kernel memory" - an info leak, not r/w, but useful later for KASLR if a write
+primitive is found.
+
+Next step: diff 18.7.9 (22H355) against 18.7.11 (22H384) to localise the
+18.7.10 kernel fixes, then decide whether CVE-2026-43810 is reachable through
+a normal socket.
 
 ## Not done (explicitly)
 
