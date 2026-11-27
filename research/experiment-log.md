@@ -2723,6 +2723,50 @@ prints its number and elapsed time.
 Nothing here changes device viability: the physical-OOB acquisition is still
 the open premise.
 
+### E32 - first device run of OurSword: the race hits, the app dies of its own memory (2026-11-27)
+
+A12 / 18.7.8 (22H352) log from the r4 build:
+
+```
+[i] readFd: 19
+[i] writeFd: 21
+[i] searchMappingSize: 0x8000000
+[i] searchMappingNum: 8
+[i] physicalMappingAddress: 0x10be44000
+[i] pcObject: 0x7c23
+[i] pcAddress: 0x406700000
+[i] search round 1 (elapsed 0s, 0 successful OOB reads so far)
+[i] socketPortsCount: 22528
+[i] looking in search mapping: 0
+[i] looking in search mapping: 1
+```
+
+Three things are now **device-verified**:
+
+1. the module is selected and `exploit_init` runs;
+2. the physically contiguous `PurpleGfxMem` mapping is created (so the region
+   and the `IOSurfaceAddress` path exist on 18.7.8);
+3. the 22 528-socket spray succeeds and the OOB search starts.
+
+The run then crashed after a few rounds. Cause, from the code: every round
+creates eight 128 MiB search mappings, wraps each in an IOSurface
+(`surface_mlock`) and scans it, but **never releases the surface**. The
+reference has `surface_munlock` and even comments it out with "unless when we
+never find target, this would help with memory pressure". Our module kept all
+of them in `mlockDict`, so each round pinned another 1 GiB and iOS killed the
+app around the third round.
+
+Fix (r5): `surface_munlock()` after each mapping is scanned, a NULL check
+around `IOSurfaceCreate` (a NULL surface used to go straight into
+`IOSurfacePrefetchPages`), a round sized from `os_proc_available_memory()`
+(leaving 256 MiB headroom, at least one mapping), and available/resident
+memory printed per round and per mapping.
+
+Still open: the race succeeds (the report mentions seven successful OOB
+reads), but the scan had not found our `inpcb` before the crash. The next run
+has to show whether the success count grows across rounds and whether a
+candidate (`pcbStartOffset` / `targetInpGencnt`) ever appears.
+
 ## Not done (explicitly)
 
 - No exploit has been run, on device or otherwise.  The chain has been run
