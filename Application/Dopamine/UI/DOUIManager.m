@@ -307,7 +307,7 @@
     
     [self observeFileDescriptor:STDERR_FILENO withCallback:^(char *line) {
         NSString *str = [NSString stringWithUTF8String:line];
-        [self sendLog:str debug:YES];
+        [self sendLog:str debug:YES update:self.showExploitLogs];
     }];
 }
 
