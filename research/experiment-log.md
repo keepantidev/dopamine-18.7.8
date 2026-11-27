@@ -2803,6 +2803,54 @@ Consequence: `OurSword` cannot produce a kernel primitive on 18.7.8 by tuning
 timing, retries or buffering. It needs a different bug, or an iOS build where
 the caught race still yields a partial copy.
 
+### E34 - new-exploit survey after E33 (2026-11-27)
+
+E33 killed the physical-OOB primitive, so the next step is a different bug.
+Public state as of 2026-11-27:
+
+- no public jailbreak covers iOS 18.x beyond 18.7.1 (Dopamine 3 stops at
+  18.7.1 for A12/A13); the DarkSword chain (CVE-2025-43510 + CVE-2025-43520)
+  was fixed in 18.7.2/26.1, which is exactly why E33 sees the kernel abort;
+- the device is on 18.7.8, so every kernel bug fixed in 18.7.9, 18.7.10,
+  18.7.11 or 18.7.12 is still present.
+
+Kernel CVEs fixed after 18.7.8 (present on the target):
+
+| CVE | fixed in | impact | notes |
+| --- | --- | --- | --- |
+| CVE-2026-28819 | 18.7.9 | OOB write, app -> kernel code execution | Apple Wi-Fi component, no public PoC |
+| CVE-2026-39868 | 18.7.10 | kernel memory corruption from a local unprivileged app | DTrace DOF parsing, **public case study + PoC** |
+| CVE-2026-43810 | 18.7.10 | remote -> kernel memory corruption | network vector |
+| CVE-2026-113970 | 18.7.12 | Bluetooth UAF | needs BT range |
+
+**CVE-2026-39868 is the working lead.** The public case study
+(`vschko/CaseStudies/CVE-2026-39868`) documents the exact primitive:
+
+- `dtrace_helper_provider_validate` does not enforce `dofs_entsize` for the
+  `PRENOFFS` section and performs the range multiplication in 32-bit, so a
+  crafted DOF passes with an out-of-bounds `dofpr_enoffidx`/`dofpr_offidx`;
+- `dtrace_helper_provide_one` turns those indices into kernel pointers and
+  `fasttrap_meta_create_probe` sorts them with `qsort`, giving a conditional
+  32-bit swap at a largely controlled kernel address (or a large OOB sort with
+  the PROFFS variant);
+- staging is `open("/dev/dtracehelper")` + `DTRACEHIOC_ADDDOF_U64`, which the
+  write-up says needs no privileges (as long as the process is not
+  `CS_RESTRICT`); the trigger is a root-context open of `/dev/dtrace`, done in
+  the PoC through `launchctl bootstrap user/<uid> /dev/dtrace`.
+
+Measured locally: the 18.7.8 XS kernelcache contains both `/dev/dtracehelper`
+and `/dev/dtrace` strings, so the code path exists on iOS too.
+
+Open question (the reason for the r13 recon build): the PoC's *trigger* is
+macOS-specific. On iOS the exploit needs (a) sandbox access to
+`/dev/dtracehelper`, (b) a root-context open of `/dev/dtrace` reachable from
+the app, (c) no `CS_RESTRICT` on the app. r13 prints all of these at exploit
+start.
+
+The 18.7.8 -> 18.7.9 XNU sweep (427 TUs, 85 differ) does not localise
+CVE-2026-28819: 18.7.9 is a broad update and the Wi-Fi bug lives in a kext,
+not in an XNU translation unit.
+
 ## Not done (explicitly)
 
 - No exploit has been run, on device or otherwise.  The chain has been run
