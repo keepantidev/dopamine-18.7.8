@@ -460,14 +460,15 @@ static void ave_recon(void)
 #include <arpa/inet.h>
 #include <ifaddrs.h>
 #ifndef IPV6_RECVHOPOPTS
-#define IPV6_RECVHOPOPTS 61
-#define IPV6_RECVRTHDR   62
-#define IPV6_RECVDSTOPTS 63
+// real xnu values: RECVRTHDR=38, RECVHOPOPTS=39, RECVDSTOPTS=40
+#define IPV6_RECVRTHDR   38
+#define IPV6_RECVHOPOPTS 39
+#define IPV6_RECVDSTOPTS 40
 #endif
 #ifndef IPV6_HOPOPTS
-#define IPV6_HOPOPTS 54
-#define IPV6_RTHDR   57
-#define IPV6_DSTOPTS 59
+#define IPV6_HOPOPTS 22
+#define IPV6_RTHDR   24
+#define IPV6_DSTOPTS 23
 #endif
 
 static void ipv6_send_raw(const uint8_t *pkt, size_t len)
