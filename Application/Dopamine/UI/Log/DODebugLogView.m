@@ -6,7 +6,7 @@
 //
 
 #import "DODebugLogView.h"
-#import "../Jailbreak/DOPreferenceManager.h"
+#import "DOPreferenceManager.h"
 
 @implementation DODebugLogView
 
