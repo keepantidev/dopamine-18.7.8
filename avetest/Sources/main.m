@@ -636,9 +636,9 @@ static void ipv6_recon(void)
         }
     }
 
-    printf("[i] ipv6: sweep done, listening 120s for LAN packets...\n");
+    printf("[i] ipv6: sweep done, listening 600s for LAN packets...\n");
     // blocking listen window: PC scapy blast hits port 45678 here
-    for (int i = 0; i < 24; i++) {
+    for (int i = 0; i < 120; i++) {
         struct timeval tv = {5, 0};
         setsockopt(rx, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
         mh.msg_controllen = sizeof(cbuf);
@@ -715,6 +715,7 @@ static void ipv6_recon(void)
 - (void)runIPv6
 {
     oursword_install_crash_handlers();
+    [UIApplication sharedApplication].idleTimerDisabled = YES;
     printf("[i] AVETest: ipv6 28972 sweep starting\n");
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         oursword_open_log();
