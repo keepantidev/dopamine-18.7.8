@@ -1,0 +1,50 @@
+name: "AVETest build"
+
+# Fast standalone build of the AppleAVE2 recon app (avetest/). No Theos,
+# no exploit frameworks - xcodegen + xcodebuild only, ~2-3 min.
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Xcode Setup
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Install tools
+        run: brew install xcodegen ldid
+
+      - name: Generate project
+        working-directory: avetest
+        run: xcodegen generate
+
+      - name: Build
+        working-directory: avetest
+        run: |
+          xcodebuild -project AVETest.xcodeproj -scheme AVETest \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO build
+
+      - name: Sign ad-hoc and package IPA
+        run: |
+          set -x
+          APP="avetest/build/Build/Products/Release-iphoneos/AVETest.app"
+          ldid -S "$APP/AVETest"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry AVETest.ipa Payload
+          unzip -l AVETest.ipa | head
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AVETest-ipa
+          path: AVETest.ipa
+          if-no-files-found: error
