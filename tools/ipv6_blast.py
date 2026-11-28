@@ -148,22 +148,24 @@ def main():
             152, 160, 164, 168, 170, 172, 174, 176, 178]
     combos = []
     bodies = [ext_options_body, ext_body_mixed, ext_body_zeros, ext_body_bigopt]
+    # control: plain UDP, no ext headers
+    combos.append(([], 0))
     for t in (0, 60):
         for L in lens:
             body_len = (L + 1) * 8 - 2
             for bi, bf in enumerate(bodies):
-                combos.append([(t, L, bf(body_len), bi)])
+                combos.append(([(t, L, bf(body_len), bi)], bi))
     # small chains with mixed body on first ext
     for L in (8, 16, 32):
-        combos.append([
+        combos.append(([
             (0, L, ext_body_mixed((L + 1) * 8 - 2)),
             (60, L, ext_body_mixed((L + 1) * 8 - 2)),
             (43, min(L, 2), b'\x02\x00' + b'\x00' * (((min(L,2)+1)*8-2) - 2)),
-        ])
+        ], 99))
 
-    print(f'target={TARGET} ifaces={[n for _, n, _ in [(i, n, i) for i, n in probes]]} combos={len(combos)} count={count}')
+    print(f'target={TARGET} combos={len(combos)} count={count}')
     n = 0
-    for c in combos:
+    for c, tag in combos:
         pkt = build_packet(c, b'A' * 4)
         for i in range(count // len(combos) + 1):
             for s, idx, name in socks:
@@ -173,7 +175,8 @@ def main():
                 except OSError as e:
                     print(f'send err on {name}:', e)
             time.sleep(0.005)
-        print(f'  sent type={c[0][0]} len={c[0][1]} total={len(pkt)}')
+        desc = f'type={c[0][0]} len={c[0][1]}' if c else 'plain-udp'
+        print(f'  sent {desc} body={tag} total={len(pkt)}')
     print(f'done, {n} packets')
 
 if __name__ == '__main__':
