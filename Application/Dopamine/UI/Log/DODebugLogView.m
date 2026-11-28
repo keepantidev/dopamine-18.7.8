@@ -6,6 +6,7 @@
 //
 
 #import "DODebugLogView.h"
+#import "../Jailbreak/DOPreferenceManager.h"
 
 @implementation DODebugLogView
 
@@ -47,9 +48,12 @@
     }
 
     self.textView.text = [self.textView.text stringByAppendingString:[NSString stringWithFormat:@"> %@\n", log]];
-    [UIView performWithoutAnimation:^{
-        [self.textView scrollRangeToVisible:NSMakeRange(self.textView.text.length, 0)];
-    }];
+    BOOL autoScroll = [[DOPreferenceManager sharedManager] boolPreferenceValueForKey:@"logAutoScrollEnabled" fallback:YES];
+    if (autoScroll) {
+        [UIView performWithoutAnimation:^{
+            [self.textView scrollRangeToVisible:NSMakeRange(self.textView.text.length, 0)];
+        }];
+    }
 }
 
 -(void)didComplete

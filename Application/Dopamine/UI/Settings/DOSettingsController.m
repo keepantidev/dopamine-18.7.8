@@ -242,6 +242,12 @@
                 [verboseLogSpecifier setProperty:@"verboseLogsEnabled" forKey:@"key"];
                 [verboseLogSpecifier setProperty:@NO forKey:@"default"];
                 [specifiers addObject:verboseLogSpecifier];
+
+                PSSpecifier *logAutoScrollSpecifier = [PSSpecifier preferenceSpecifierNamed:DOLocalizedString(@"Settings_Log_Auto_Scroll") target:self set:defSetter get:defGetter detail:nil cell:PSSwitchCell edit:nil];
+                [logAutoScrollSpecifier setProperty:@YES forKey:@"enabled"];
+                [logAutoScrollSpecifier setProperty:@"logAutoScrollEnabled" forKey:@"key"];
+                [logAutoScrollSpecifier setProperty:@YES forKey:@"default"];
+                [specifiers addObject:logAutoScrollSpecifier];
             }
             
             PSSpecifier *idownloadSpecifier = [PSSpecifier preferenceSpecifierNamed:DOLocalizedString(@"Settings_iDownload") target:self set:@selector(setIDownloadEnabled:specifier:) get:@selector(readIDownloadEnabled:) detail:nil cell:PSSwitchCell edit:nil];
