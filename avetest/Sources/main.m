@@ -629,8 +629,18 @@ static void ipv6_recon(void)
         mh.msg_controllen = sizeof(cbuf);
         ssize_t rr = recvmsg(rx, &mh, 0);
         if (rr > 0) {
-            printf("[i] ipv6: LAN RX %zd bytes controllen=%u\n",
-                   rr, (unsigned)mh.msg_controllen);
+            printf("[i] ipv6: LAN RX %zd bytes controllen=%u flags=0x%x\n",
+                   rr, (unsigned)mh.msg_controllen, mh.msg_flags);
+            // dump cmsg headers
+            for (struct cmsghdr *c = CMSG_FIRSTHDR(&mh); c;
+                 c = CMSG_NXTHDR(&mh, c)) {
+                printf("[i]   cmsg lvl=%d type=%d len=%zu data0=%02x%02x%02x%02x\n",
+                       c->cmsg_level, c->cmsg_type, (size_t)c->cmsg_len,
+                       c->cmsg_len > 16 ? ((uint8_t*)c)[16] : 0,
+                       c->cmsg_len > 17 ? ((uint8_t*)c)[17] : 0,
+                       c->cmsg_len > 18 ? ((uint8_t*)c)[18] : 0,
+                       c->cmsg_len > 19 ? ((uint8_t*)c)[19] : 0);
+            }
         } else if (rr < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
             printf("[i] ipv6: recv err %d\n", errno);
         }
