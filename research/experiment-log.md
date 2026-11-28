@@ -3338,3 +3338,38 @@ AppleAVE2 user client path needs on-device confirmation.
   panic/OOB. Add as recon path in OurSword or standalone test IPA.
 - If dims are capped upstream, hunt the OTHER 102 changed AppleAVE2
   funcs and the 18.7.10 Kernel CVEs (43778 UAF, 64717 race).
+
+## E38 — CVE-2026-64747 public RE + iOS reachability (2026-11-28)
+
+Found two public repos reversing this exact bug:
+
+- `eddinos2/CVE-2026-64747` (macOS 26.6, kext 905.40.1): full
+  AppleAVE2UserClient wire format. Overflow is NOT the simple w*h calc —
+  it is the **mode-5 LRB (loop-restoration) work-buffer calculator** in
+  the HEVC 10-bit multipass path. Magic dims w=64656 h=8080 wrap the
+  32-bit calc to 0x80000000. Knobs: chroma=4:2:0, bitdepth=10,
+  multipass storage, numViews/numLayers in {1,2}.
+- `hidra0x/hidgate-poc` (iOS 18.7.2 device, kext 803.73.1):
+  - Selector table confirmed for iOS: sel1 Open 0x6e0->0x28,
+    sel4 Prepare 0x2df70->0x20, sel5 Start 0x2df70->0x2d0. Version
+    string "803.73.1" at open+0x28, dims at open+0x698/+0x69c.
+  - **Raw IOServiceOpen(AppleAVE2Driver) is entitlement-blocked**:
+    kIOReturnNotPermitted (0xe00002e2) for types 0-7 on a sandboxed
+    app. Only mediaserverd/VT has access. Raw path DEAD on iOS.
+  - VT path: hw H264 encoder rejects huge dims at create; huge sizes
+    fall back to software h264.rtvc which never reaches AVE.
+    Malformed IOSurface route dead (IOSurfaceCreate fails huge dims).
+  - iOS fix = 19 AVE_CalcBufSizeOf* funcs get smull+block-count checks
+    (vs 0x4bda13/0x348349) + `iPixelProduct <= INT32_MAX` + negative
+    dim checks.
+
+New lead not tried by hidgate: **HEVC + 10-bit + MultiPassStorage** —
+the actual vulnerable mode-5 path. hidgate only fuzzed H264/HEVC-8bit
+without multipass. AppleVideoEncoder bundle (iOS) reads
+kVTCompressionPropertyKey_MultiPassStorage, OutputBitDepth,
+EnableQPModulation — all present.
+
+E38 action: ave_recon v3 fuzzes VT sessions with HEVC, pf=x420 (10-bit),
+OutputBitDepth=10, EnableQPModulation=YES, VTMultiPassStorage object,
+forced hw encoder ID, dims {64656x8080 magic, >INT32_MAX products,
+536M-boundary}. Watching for panic = bug confirmed reachable via VT.
