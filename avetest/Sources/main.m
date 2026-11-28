@@ -459,11 +459,21 @@ static void ave_recon(void)
 #include <netinet/ip6.h>
 #include <arpa/inet.h>
 #include <ifaddrs.h>
+// real xnu values
+#ifndef IPV6_RECVOPTS
+#define IPV6_RECVOPTS     5
+#endif
+#ifndef IPV6_RECVRTHDR
+#define IPV6_RECVRTHDR    38
+#endif
 #ifndef IPV6_RECVHOPOPTS
-// real xnu values: RECVRTHDR=38, RECVHOPOPTS=39, RECVDSTOPTS=40
-#define IPV6_RECVRTHDR   38
-#define IPV6_RECVHOPOPTS 39
-#define IPV6_RECVDSTOPTS 40
+#define IPV6_RECVHOPOPTS  39
+#endif
+#ifndef IPV6_RECVDSTOPTS
+#define IPV6_RECVDSTOPTS  40
+#endif
+#ifndef IPV6_RECVPKTINFO
+#define IPV6_RECVPKTINFO  61
 #endif
 #ifndef IPV6_HOPOPTS
 #define IPV6_HOPOPTS 22
@@ -500,9 +510,13 @@ static void ipv6_recon(void)
     int rx = socket(AF_INET6, SOCK_DGRAM, 0);
     if (rx < 0) { printf("[i] ipv6: rx socket errno=%d\n", errno); return; }
     int one = 1;
-    setsockopt(rx, IPPROTO_IPV6, IPV6_RECVHOPOPTS, &one, sizeof(one));
-    setsockopt(rx, IPPROTO_IPV6, IPV6_RECVRTHDR,  &one, sizeof(one));
-    setsockopt(rx, IPPROTO_IPV6, IPV6_RECVDSTOPTS, &one, sizeof(one));
+    int src1 = setsockopt(rx, IPPROTO_IPV6, IPV6_RECVOPTS, &one, sizeof(one));
+    int src2 = setsockopt(rx, IPPROTO_IPV6, IPV6_RECVHOPOPTS, &one, sizeof(one));
+    int src3 = setsockopt(rx, IPPROTO_IPV6, IPV6_RECVRTHDR,  &one, sizeof(one));
+    int src4 = setsockopt(rx, IPPROTO_IPV6, IPV6_RECVDSTOPTS, &one, sizeof(one));
+    int src5 = setsockopt(rx, IPPROTO_IPV6, IPV6_RECVPKTINFO, &one, sizeof(one));
+    printf("[i] ipv6: recvopt setsockopt rc=%d,%d,%d,%d,%d errno=%d\n",
+           src1, src2, src3, src4, src5, errno);
     struct sockaddr_in6 sa = {0};
     sa.sin6_family = AF_INET6;
     sa.sin6_port = htons(port);
