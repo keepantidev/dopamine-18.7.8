@@ -107,10 +107,28 @@ static void dtrace_recon(void)
 static dispatch_semaphore_t ave_sem;
 static OSStatus ave_last_status = -1;
 
-extern const CFStringRef kVTCompressionPropertyKey_RealTime;
-extern const CFStringRef kVTCompressionPropertyKey_AllowFrameReordering;
-extern const CFStringRef kVTCompressionPropertyKey_ExpectedFrameRate;
-extern const CFStringRef kVTCompressionPropertyKey_Quality;
+// No extern data symbols: every CFString key is a literal - VT compares
+// keys by string content, and this removes the whole class of dyld
+// "symbol not found" launch crashes. Only functions stay extern.
+static CFStringRef VTKey(NSString *s) { return (__bridge CFStringRef)s; }
+#define K_REALTIME      VTKey(@"RealTime")
+#define K_REORDER       VTKey(@"AllowFrameReordering")
+#define K_FPS           VTKey(@"ExpectedFrameRate")
+#define K_QUALITY       VTKey(@"Quality")
+#define K_ENCODER_ID    VTKey(@"EncoderID")
+#define K_ENC_ID        VTKey(@"EncoderID")
+#define K_ENC_NAME      VTKey(@"EncoderName")
+#define K_ENC_HW        VTKey(@"IsHardwareAccelerated")
+#define K_ENC_CODEC     VTKey(@"CodecType")
+#define K_PIXFMT        VTKey(@"PixelFormatType")
+#define K_IOSURF        VTKey(@"IOSurfaceProperties")
+
+// Local copies of CoreMedia's invalid-time constants (kCMTimeFlags_
+// ImpliedValueFlags = Valid|HasBeenRounded = 3) - avoids data imports.
+static const CMTime K_CMTIME_INVALID = { .value = 0, .timescale = 0,
+                                         .flags = 3, .epoch = 0 };
+static const CMTimeRange K_CMTR_INVALID = { K_CMTIME_INVALID, K_CMTIME_INVALID };
+
 extern OSStatus VTMultiPassStorageCreate(CFAllocatorRef allocator, CFURLRef fileURL,
                                          CMTimeRange timeRange, CFDictionaryRef options,
                                          VTMultiPassStorageRef *storageOut);
@@ -153,10 +171,10 @@ static void ave_enum_encoders(void)
         }
     }
     for (NSDictionary *d in arr) {
-        NSString *eid = d[(__bridge NSString *)kVTVideoEncoderList_EncoderID];
-        NSString *name = d[(__bridge NSString *)kVTVideoEncoderList_EncoderName];
-        NSNumber *hw = d[(__bridge NSString *)kVTVideoEncoderList_IsHardwareAccelerated];
-        NSNumber *codec = d[(__bridge NSString *)kVTVideoEncoderList_CodecType];
+        NSString *eid = d[(__bridge NSString *)K_ENC_ID];
+        NSString *name = d[(__bridge NSString *)K_ENC_NAME];
+        NSNumber *hw = d[(__bridge NSString *)K_ENC_HW];
+        NSNumber *codec = d[(__bridge NSString *)K_ENC_CODEC];
         printf("[i] ave: enc id=%s name=%s hw=%s codec=0x%x\n",
                eid.UTF8String, name.UTF8String, [hw description].UTF8String,
                codec.unsignedIntValue);
@@ -235,8 +253,8 @@ static int ave_try(int w, int h, CMVideoCodecType codec, OSType pf,
     printf("[i] ave: try %s %dx%d codec=0x%x pf=0x%x spec=%d mp=%d\n",
            tag, w, h, (unsigned)codec, (unsigned)pf, spec != nil, useMP);
     NSDictionary *attrs = @{
-        (__bridge NSString *)kCVPixelBufferPixelFormatTypeKey: @(pf),
-        (__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey: @{},
+        (__bridge NSString *)K_PIXFMT: @(pf),
+        (__bridge NSString *)K_IOSURF: @{},
     };
     VTCompressionSessionRef ses = NULL;
     OSStatus rc = VTCompressionSessionCreate(kCFAllocatorDefault, w, h,
@@ -246,7 +264,7 @@ static int ave_try(int w, int h, CMVideoCodecType codec, OSType pf,
     if (rc != noErr || !ses) { AVE_UNGUARD(); return 0; }
 
     CFTypeRef encID = NULL;
-    if (VTSessionCopyProperty(ses, kVTCompressionPropertyKey_EncoderID,
+    if (VTSessionCopyProperty(ses, K_ENCODER_ID,
                               kCFAllocatorDefault, &encID) == noErr && encID) {
         printf("[i] ave:   encoderID=%s\n",
                [(__bridge id)encID description].UTF8String);
@@ -263,10 +281,10 @@ static int ave_try(int w, int h, CMVideoCodecType codec, OSType pf,
 
     g_oursword_stage = "props";
     CFNumberRef f;
-    f = cfnum_bool(false); ave_setprop_log(ses, kVTCompressionPropertyKey_RealTime, f, "realtime"); CFRelease(f);
-    f = cfnum_bool(true);  ave_setprop_log(ses, kVTCompressionPropertyKey_AllowFrameReordering, f, "reorder"); CFRelease(f);
-    f = cfnum_sint(30);    ave_setprop_log(ses, kVTCompressionPropertyKey_ExpectedFrameRate, f, "fps"); CFRelease(f);
-    f = cfnum_double(0.8); ave_setprop_log(ses, kVTCompressionPropertyKey_Quality, f, "quality"); CFRelease(f);
+    f = cfnum_bool(false); ave_setprop_log(ses, K_REALTIME, f, "realtime"); CFRelease(f);
+    f = cfnum_bool(true);  ave_setprop_log(ses, K_REORDER, f, "reorder"); CFRelease(f);
+    f = cfnum_sint(30);    ave_setprop_log(ses, K_FPS, f, "fps"); CFRelease(f);
+    f = cfnum_double(0.8); ave_setprop_log(ses, K_QUALITY, f, "quality"); CFRelease(f);
 
     int mpActive = 0;
     if (useMP) {
@@ -299,7 +317,7 @@ static int ave_try(int w, int h, CMVideoCodecType codec, OSType pf,
                 printf("[i] ave:   beginpass -> %d\n", (int)brc);
             }
             OSStatus erc = VTCompressionSessionEncodeFrame(ses, pb,
-                CMTimeMake(0, 30), kCMTimeInvalid, NULL, NULL, &flags);
+                CMTimeMake(0, 30), K_CMTIME_INVALID, NULL, NULL, &flags);
             printf("[i] ave:   encode -> %d\n", (int)erc);
             dispatch_semaphore_wait(ave_sem,
                 dispatch_time(DISPATCH_TIME_NOW, 2*NSEC_PER_SEC));
@@ -314,7 +332,7 @@ static int ave_try(int w, int h, CMVideoCodecType codec, OSType pf,
     }
     g_oursword_stage = "teardown";
     ave_sem = dispatch_semaphore_create(0);
-    VTCompressionSessionCompleteFrames(ses, kCMTimeInvalid);
+    VTCompressionSessionCompleteFrames(ses, K_CMTIME_INVALID);
     dispatch_semaphore_wait(ave_sem,
         dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC));
     VTCompressionSessionInvalidate(ses);
@@ -346,10 +364,10 @@ static void ave_recon(void)
     };
 
     NSDictionary *specHw = gHevcHwID.length ? @{
-        (__bridge NSString *)kVTVideoEncoderSpecification_EncoderID: gHevcHwID,
+        (__bridge NSString *)K_ENC_ID: gHevcHwID,
     } : nil;
     NSDictionary *specAny = gHevcAnyID.length ? @{
-        (__bridge NSString *)kVTVideoEncoderSpecification_EncoderID: gHevcAnyID,
+        (__bridge NSString *)K_ENC_ID: gHevcAnyID,
     } : nil;
 
     OSType pf10 = kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange;
@@ -361,7 +379,7 @@ static void ave_recon(void)
     if (sigsetjmp(g_oursword_jb, 1) == 0) {
         g_oursword_jb_armed = 1;
         mrc = VTMultiPassStorageCreate(kCFAllocatorDefault, NULL,
-            kCMTimeRangeInvalid, NULL, &gMPS);
+            K_CMTR_INVALID, NULL, &gMPS);
         g_oursword_jb_armed = 0;
     } else {
         g_oursword_jb_armed = 0;
@@ -420,6 +438,9 @@ static void ave_recon(void)
 
 int main(int argc, char *argv[])
 {
+    // Earliest possible breadcrumb: proves we reached main() past dyld.
+    oursword_open_log();
+    printf("[i] AVETest: main entered\n");
     @autoreleasepool {
         return UIApplicationMain(argc, argv, nil,
                                  NSStringFromClass([AppDelegate class]));
