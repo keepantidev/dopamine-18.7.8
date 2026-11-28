@@ -4,6 +4,7 @@
 #import <Foundation/Foundation.h>
 #include <unistd.h>
 #include <mach/mach.h>
+#include <mach/mach_host.h>
 #include <sys/utsname.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
@@ -246,12 +247,25 @@ static void ave_setprop_log(VTCompressionSessionRef ses, CFStringRef key, CFType
 } while (0)
 #define AVE_UNGUARD() (g_oursword_jb_armed = 0)
 
+static void ave_log_mem(const char *tag)
+{
+    vm_statistics64_data_t st;
+    mach_msg_type_number_t cnt = HOST_VM_INFO64_COUNT;
+    if (host_statistics64(mach_host_self(), HOST_VM_INFO64,
+                          (host_info64_t)&st, &cnt) == KERN_SUCCESS) {
+        unsigned long long free_mb =
+            ((unsigned long long)st.free_count + st.inactive_count) * 16384 / 1048576;
+        printf("[i] ave: mem %s free+inactive=%lluMB\n", tag, free_mb);
+    }
+}
+
 static int ave_try(int w, int h, CMVideoCodecType codec, OSType pf,
                    NSDictionary *spec, int useMP, const char *tag)
 {
     AVE_GUARD("create");
     printf("[i] ave: try %s %dx%d codec=0x%x pf=0x%x spec=%d mp=%d\n",
            tag, w, h, (unsigned)codec, (unsigned)pf, spec != nil, useMP);
+    ave_log_mem("pre-try");
     NSDictionary *attrs = @{
         (__bridge NSString *)K_PIXFMT: @(pf),
         (__bridge NSString *)K_IOSURF: @{},
@@ -346,21 +360,23 @@ static void ave_recon(void)
 {
     ave_enum_encoders();
 
+    // Ascending pixel count: if a huge prepare triggers jetsam (SIGKILL,
+    // uncatchable) we still bank the results of every smaller try first.
     static const int dims[][2] = {
-        {1920, 1080},
-        {64656, 8080},
+        {1920, 1080},      // control
+        {8192, 8192},      // 67M
+        {16384, 16384},    // 268M
+        {32768, 16384},    // 536M
+        {65536, 8192},     // 536M
+        {46341, 11585},    // ~536M
+        {64656, 8080},     // known LRB magic (522M px)
         {8080, 64656},
-        {46341, 46341},
+        {50000, 50000},    // 2.5B px
+        {46341, 46341},    // 2.147B ~ INT32_MAX
         {46340, 46340},
-        {50000, 50000},
-        {65535, 32768},
+        {65535, 32768},    // 2.147B
         {32768, 65535},
-        {100000, 30000},
-        {32768, 16384},
-        {46341, 11585},
-        {65536, 8192},
-        {16384, 16384},
-        {8192, 8192},
+        {100000, 30000},   // 3B
     };
 
     NSDictionary *specHw = gHevcHwID.length ? @{
