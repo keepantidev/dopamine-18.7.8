@@ -489,6 +489,9 @@ static void ipv6_send_raw(const uint8_t *pkt, size_t len)
     printf("[i] ipv6: raw socket path removed (EPERM)\n");
 }
 
+static void cmsg_leak_test(void);
+static void soe_typeconfusion(void);
+
 static void ipv6_recon(void)
 {
     // dump interface addrs (need phone's global/link-local IPv6 for LAN blast)
