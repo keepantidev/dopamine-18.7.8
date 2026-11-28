@@ -458,6 +458,11 @@ static void ave_recon(void)
 #include <netinet/in.h>
 #include <netinet/ip6.h>
 #include <arpa/inet.h>
+#ifndef IPV6_RECVHOPOPTS
+#define IPV6_RECVHOPOPTS 61
+#define IPV6_RECVRTHDR   62
+#define IPV6_RECVDSTOPTS 63
+#endif
 
 static void ipv6_send_raw(const uint8_t *pkt, size_t len)
 {
@@ -537,8 +542,8 @@ static void ipv6_recon(void)
             setsockopt(rx, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
             ssize_t rr = recvmsg(rx, &mh, MSG_DONTWAIT);
             if (rr > 0) {
-                printf("[i] ipv6: rx got %zd bytes controllen=%zu\n",
-                       rr, mh.msg_controllen);
+                printf("[i] ipv6: rx got %zd bytes controllen=%u\n",
+                       rr, (unsigned)mh.msg_controllen);
             }
         }
     }
