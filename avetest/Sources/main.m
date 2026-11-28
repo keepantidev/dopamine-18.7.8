@@ -938,15 +938,17 @@ static void iohid_scan_props(CFTypeRef obj, const char *path, int depth)
     if (t == CFDictionaryGetTypeID()) {
         CFDictionaryRef d = (CFDictionaryRef)obj;
         CFIndex n = CFDictionaryGetCount(d);
+        const void **keys = malloc(n * sizeof(void *));
+        const void **vals = malloc(n * sizeof(void *));
+        CFDictionaryGetKeysAndValues(d, keys, vals);
         for (CFIndex i = 0; i < n; i++) {
-            const void *k, *v;
-            CFDictionaryGetValueAtIndex(d, i, &k, &v);
             char kb[256] = {0};
-            if (CFGetTypeID(k) == CFStringGetTypeID())
-                CFStringGetCString((CFStringRef)k, kb, sizeof(kb), kCFStringEncodingUTF8);
+            if (CFGetTypeID(keys[i]) == CFStringGetTypeID())
+                CFStringGetCString((CFStringRef)keys[i], kb, sizeof(kb), kCFStringEncodingUTF8);
             char np[600]; snprintf(np, sizeof(np), "%s.%s", path, kb);
-            iohid_scan_props((CFTypeRef)v, np, depth + 1);
+            iohid_scan_props((CFTypeRef)vals[i], np, depth + 1);
         }
+        free(keys); free(vals);
         return;
     }
     if (t == CFArrayGetTypeID()) {
