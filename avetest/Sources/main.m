@@ -637,7 +637,15 @@ static void ipv6_recon(void)
     }
 
     printf("[i] ipv6: sweep done, listening 600s for LAN packets...\n");
-    // blocking listen window: PC scapy blast hits port 45678 here
+    // drain stale queue so only fresh packets show up
+    {
+        uint8_t db[2048];
+        ssize_t dr;
+        int drained = 0;
+        while ((dr = recv(rx, db, sizeof(db), MSG_DONTWAIT)) > 0) drained++;
+        printf("[i] ipv6: drained %d stale datagrams\n", drained);
+    }
+    // blocking listen window: PC blast hits port 45678 here
     for (int i = 0; i < 120; i++) {
         struct timeval tv = {5, 0};
         setsockopt(rx, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));

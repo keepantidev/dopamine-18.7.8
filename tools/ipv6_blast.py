@@ -174,7 +174,7 @@ def main():
                     n += 1
                 except OSError as e:
                     print(f'send err on {name}:', e)
-            time.sleep(0.005)
+            time.sleep(0.001)
         desc = f'type={c[0][0]} len={c[0][1]}' if c else 'plain-udp'
         print(f'  sent {desc} body={tag} total={len(pkt)}')
     print(f'done, {n} packets')
