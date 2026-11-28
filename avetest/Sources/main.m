@@ -505,7 +505,7 @@ static void ipv6_recon(void)
     struct sockaddr_in6 sa = {0};
     sa.sin6_family = AF_INET6;
     sa.sin6_port = htons(port);
-    inet_pton(AF_INET6, "::1", &sa.sin6_addr);
+    sa.sin6_addr = in6addr_any;   // listen on all v6 addrs for LAN blast
     int brc = bind(rx, (struct sockaddr *)&sa, sizeof(sa));
     printf("[i] ipv6: rx bind -> %d errno=%d\n", brc, errno);
 
@@ -621,7 +621,20 @@ static void ipv6_recon(void)
         }
     }
 
-    printf("[i] ipv6: sweep done\n");
+    printf("[i] ipv6: sweep done, listening 120s for LAN packets...\n");
+    // blocking listen window: PC scapy blast hits port 45678 here
+    for (int i = 0; i < 24; i++) {
+        struct timeval tv = {5, 0};
+        setsockopt(rx, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        mh.msg_controllen = sizeof(cbuf);
+        ssize_t rr = recvmsg(rx, &mh, 0);
+        if (rr > 0) {
+            printf("[i] ipv6: LAN RX %zd bytes controllen=%u\n",
+                   rr, (unsigned)mh.msg_controllen);
+        } else if (rr < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+            printf("[i] ipv6: recv err %d\n", errno);
+        }
+    }
     close(tx);
     close(rx);
 }
