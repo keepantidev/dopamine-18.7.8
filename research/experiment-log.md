@@ -3373,3 +3373,84 @@ E38 action: ave_recon v3 fuzzes VT sessions with HEVC, pf=x420 (10-bit),
 OutputBitDepth=10, EnableQPModulation=YES, VTMultiPassStorage object,
 forced hw encoder ID, dims {64656x8080 magic, >INT32_MAX products,
 536M-boundary}. Watching for panic = bug confirmed reachable via VT.
+
+## E39 — CVE-2026-28972 localized: sbcreatecontrol_mbuf OOB write (2026-11-28)
+
+18.7.8->18.7.9 TU sweep: uipc_socket2.c has exactly 2 changed functions
+(sbcreatecontrol @0x836a8f8-ish, sbcreatecontrol_mbuf @0x836ac10).
+patchdiff shows 18.7.9 ADDED bounds checks before the cmsg memcpy
+(CMSG_SPACE(size) vs remaining mbuf space). 18.7.8 memcpy's with
+incomplete validation = kernel heap OOB write.
+
+Callers of the vulnerable fns (BL xref scan, kc_1878_xs):
+- fn_C=sbcreatecontrol_mbuf (22 calls): ip_input.c func 0x819b320,
+  ip6_input.c funcs 0x823bef0/0x823c33c, ip6_output.c func 0x823c644
+- fn_A=sbcreatecontrol (2 calls): soreceive 0x835e96c + 0x81e00f4
+
+Variable-size call site (the bug vector): 0x823c494 in ip6 func —
+  ldrb w9,[x23,#0x29]  ; ext-header len byte FROM PACKET
+  lsl x9,x9,#3 ; add x1,x9,#8  ; size = byte*8+8 (<=~2040)
+  bl sbcreatecontrol_mbuf
+=> IPv6 extension-header length field controls cmsg size; packet
+   bytes are the overflow content. App-reachable via crafted IPv6
+   packet (loopback OK). Next: build trigger (raw IPv6 socket with
+   ext headers), watch for panic, then weaponize.
+
+=== E40 — full-CVE internet triage + kernelcache freeze verification ===
+
+Kernelcache facts (verified by hash + normalized-disasm diff):
+- kc_18710 vs kc_22H390 (18.7.12): XNU 0 TU changes; kexts identical.
+- kc_22H384 (18.7.11) vs kc_22H390: 458KB diff = non-kernel (BT).
+- => XS kernel permanently frozen at 18.7.10 state. Anything Apple
+  fixed ONLY in 26.6/27.x is alive on 18.7.8 forever.
+
+AppleJPEGDriver 18.7.8->18.7.12: 6 funcs "changed" = pure immediate/
+relocation noise; normalized disasm identical => CVE-2026-43816 NOT
+patched on XS.
+
+TOP LEAD — CVE-2026-43816 (AppleJPEGDriver UAF/OOB write):
+- fixed ONLY iOS 26.6 (Jul 27 2026); absent from ALL 18.7.x advisories.
+- Reporter Mihalis Haatainen (Bountyy): unprivileged app, standard
+  entitlements, works in Lockdown Mode, demonstrated 64-bit kernel
+  register control (Commpage Target Flag captures).
+- Co-credited 0xjohnny (also CVE-2026-28992 IOHID, 64729, 64691 GPU).
+- NO public PoC. Our userclient path (open kr=0) already works.
+- Plan: fuzz sel1 decode ABI — mutate 0x58 struct fields, IOSurface
+  geometry/format, asyncToken, multi-conn interleave, close-during-
+  flight variants. Different bug from 20687 (which is dead on 18.7.8).
+
+iOS 27.2 advisory (149230, Oct 26 2026) — ~200 CVEs, ZERO kernel
+entries backported to 18.7.x => ALL alive on XS:
+- Kernel section: ~15+ memory-corruption CVEs — UAF->"corrupt kernel
+  memory", OOB write->"write kernel memory": 112576,112606,112679,
+  112517,112516,112514,112507,112474,112698,84495,112671,112414,
+  112707,112607,113915,112687,112682,114024,86989,113903,65350,65397
+- IOSurface race->corrupt kernel mem; IOMobileFrameBuffer race->
+  corrupt kernel mem; IOHIDFamily OOB read->read kernel mem;
+  IOStorageFamily OOB read; IOKit OOB write; CoreAudio OOB write->
+  corrupt kernel mem; Compression kernel mem disclose
+- ANE: 112696 (OOB write->corrupt kernel), 84494 (OOB write->write
+  kernel mem), plus 26.6-only 43748 (OOB write) + 28928 (UAF)
+- AVEVideoEncoder/AppleAVE2: 112705,112689,112470,112469,112468,
+  112466,114025,112465 — OOB writes -> corrupt/read kernel memory
+- AppleAVD: 112416,112415,112454 (process-level mostly)
+
+26.6-only kernel CVEs alive on XS: 64751 (UAF->corrupt kernel mem,
+CVSS 9.8), 43739 (OOB write), 64729 (UAF), 64720 (race), 43817 (OOB
+read), 64775 (uninit), 64762 (AVE2 OOB read), 64760 (M2ScalerCSC leak),
+28928/43748 (ANE), 65407 (AppleAVD kernel UAF), 28931 (NFS, remote).
+
+Confirmed dead: 20687 (fixed 18.7.7), 28972 (key_sp2msg needs root,
+xint#44), DirtySlide 43724, DarkSword (plist max 18.7.1), 28986
+sysv_msg (IPC hijack only, weak).
+
+18.7.11 added CVE-2026-86950 CoreGraphics OOB write = ITW exploit
+(before iOS 27) — userland, explains the 18.7.11 release.
+
+NEXT ACTIONS:
+1. JPEG 43816 fuzz harness in AVETest (mutate decode ABI).
+2. ANE DirectPath probes (43748/84494/112696/28928) — client opens
+   from sandbox (weightBufs precedent).
+3. 27.2 kernel CVE localization needs XNU source diffing — no
+   kernelcache for 26.x/27.x on A12, so pattern-match via PoC-less
+   advisories only. Realistic: fuzz reachable syscalls/drivers.
