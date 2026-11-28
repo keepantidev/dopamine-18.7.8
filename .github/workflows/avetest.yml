@@ -42,9 +42,31 @@ jobs:
           zip -qry AVETest.ipa Payload
           unzip -l AVETest.ipa | head
 
+      - name: Build hidgate4 (CVE-2026-28992 IOHIDFamily race, A12)
+        run: |
+          set -e
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          mkdir -p hidgate/build/Payload/hidgate4.app
+          xcrun --sdk iphoneos clang -arch arm64 -isysroot "$SDK" \
+            -fobjc-arc -fblocks -O2 \
+            -c hidgate/main.m -o hidgate/build/main.o
+          xcrun --sdk iphoneos clang -arch arm64 -isysroot "$SDK" \
+            -o hidgate/build/Payload/hidgate4.app/hidgate4 hidgate/build/main.o \
+            -framework UIKit -framework Foundation -framework IOKit
+          cp hidgate/Info.plist hidgate/build/Payload/hidgate4.app/Info.plist
+          ldid -S hidgate/build/Payload/hidgate4.app/hidgate4
+          cd hidgate/build && zip -qry ../hidgate4.ipa Payload && cd ../..
+
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
           name: AVETest-ipa
           path: AVETest.ipa
+          if-no-files-found: error
+
+      - name: Upload hidgate4 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hidgate4-ipa
+          path: hidgate/hidgate4.ipa
           if-no-files-found: error
