@@ -1549,16 +1549,14 @@ static void ds_probe(void)
 {
     oursword_install_crash_handlers();
     [UIApplication sharedApplication].idleTimerDisabled = YES;
-    printf("[i] AVETest: ipv6 28972 sweep starting\n");
+    printf("[i] AVETest: slim sweep starting\n");
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         oursword_open_log();
+        // slim run: only live leads - DirtySlide reachability + 43654 leak/groom
         ds_probe();
-        iohid_prop_probe();
-        iohid_uc_scan();
-        mount_probe();
-        ave_raw_probes();
-        ipv6_recon();
-        printf("[i] AVETest: ipv6 sweep finished\n");
+        cmsg_leak_test();
+        groom_kaslr_probe();
+        printf("[i] AVETest: slim sweep finished\n");
     });
 }
 @end
@@ -1574,7 +1572,7 @@ static void ds_probe(void)
     self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
     self.window.rootViewController = [RootVC new];
     [self.window makeKeyAndVisible];
-    printf("[i] AVETest: shell up, auto-starting ipv6 in 2s\n");
+    printf("[i] AVETest: shell up, auto-starting slim sweep in 2s\n");
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC),
                    dispatch_get_main_queue(), ^{
         [(RootVC *)self.window.rootViewController runIPv6];
