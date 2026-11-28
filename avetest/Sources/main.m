@@ -744,7 +744,11 @@ static void ipv6_recon(void)
     self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
     self.window.rootViewController = [RootVC new];
     [self.window makeKeyAndVisible];
-    printf("[i] AVETest: shell up, waiting for RUN\n");
+    printf("[i] AVETest: shell up, auto-starting ipv6 in 2s\n");
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC),
+                   dispatch_get_main_queue(), ^{
+        [(RootVC *)self.window.rootViewController runIPv6];
+    });
     return YES;
 }
 @end
