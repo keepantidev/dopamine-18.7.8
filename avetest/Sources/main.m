@@ -334,7 +334,11 @@ static int ave_try(int w, int h, CMVideoCodecType codec, OSType pf,
     OSStatus prc = VTCompressionSessionPrepareToEncodeFrames(ses);
     printf("[i] ave:   prepare -> %d\n", (int)prc);
 
-    int doEncode = ((int64_t)w * h <= (4LL << 20));
+    // Encode is disabled entirely: the multipass encode path SIGSEGVs the
+    // AppleVideoEncoder worker thread on teardown (seen on device at 1080p).
+    // The kernel AVE_CalcBufSizeOf* math runs at PREPARE time - prepare-only
+    // is sufficient to reach it.
+    int doEncode = 0;
     if (prc == noErr && doEncode) {
         g_oursword_stage = "pixbuf";
         CVPixelBufferRef pb = NULL;
