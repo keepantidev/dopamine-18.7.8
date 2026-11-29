@@ -31,6 +31,9 @@
 static FILE *g_oursword_log = NULL;
 static UITextView *gLogView = nil;
 
+static NSMutableString *gLogBuf = nil;
+static BOOL gLogUpdatePending = NO;
+
 static void log_line(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void log_line(const char *fmt, ...)
 {
@@ -47,10 +50,36 @@ static void log_line(const char *fmt, ...)
     if (gLogView) {
         NSString *s = [NSString stringWithUTF8String:buf];
         if (s) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                UITextView *tv = gLogView;
-                if (tv) tv.text = [tv.text stringByAppendingString:s];
-            });
+            @synchronized(gLogView) {
+                if (!gLogBuf) gLogBuf = [NSMutableString string];
+                [gLogBuf appendString:s];
+                // cap buffer: keep last ~256KB
+                if (gLogBuf.length > 256 * 1024)
+                    [gLogBuf deleteCharactersInRange:
+                        NSMakeRange(0, gLogBuf.length - 256 * 1024)];
+            }
+            // coalesce: at most ONE pending UI update on main queue.
+            // previously every printf queued a block doing O(n) string
+            // append -> main thread drowned during fuzz phases -> frozen UI.
+            if (!gLogUpdatePending) {
+                gLogUpdatePending = YES;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    gLogUpdatePending = NO;
+                    UITextView *tv = gLogView;
+                    if (!tv) return;
+                    NSString *tail;
+                    @synchronized(gLogView) {
+                        NSUInteger n = gLogBuf.length;
+                        NSUInteger keep = n > 32768 ? 32768 : n;
+                        tail = [gLogBuf substringWithRange:
+                                NSMakeRange(n - keep, keep)];
+                    }
+                    tv.text = tail;
+                    // autoscroll to bottom
+                    if (tv.text.length)
+                        [tv scrollRangeToVisible:NSMakeRange(tv.text.length - 1, 1)];
+                });
+            }
         }
     }
 }
