@@ -1587,7 +1587,7 @@ static void decmpfs_rsrc_fuzz4(void)
     {
         uint8_t b[8192]; memcpy(b, base, blen);
         uint32_t *e = (uint32_t *)(b + 4);
-        for (int i = 0; i < CH; i++) e[i] = table + (uint32_t)i; // ends inside table region
+        for (int i = 0; i < CH; i++) e[i] = (uint32_t)((CH + 1) * 4) + (uint32_t)i; // ends inside table region
         snprintf(tag, sizeof(tag), "endintable"); rsrcfz4_one(tag, 10, USIZE, b, blen); n++;
     }
 
