@@ -2747,39 +2747,87 @@ static void ds_probe(void)
 
 // ===== App shell =====
 @interface RootVC : UIViewController
+- (void)copyLog;
+- (UIButton *)roundedButton:(NSString *)t color:(UIColor *)c frame:(CGRect)f;
 @end
 
 @implementation RootVC
+- (UIButton *)roundedButton:(NSString *)t color:(UIColor *)c frame:(CGRect)f
+{
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    [b setTitle:t forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont boldSystemFontOfSize:15];
+    [b setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    b.backgroundColor = c;
+    b.layer.cornerRadius = 12;
+    b.clipsToBounds = YES;
+    b.frame = f;
+    return b;
+}
+
 - (void)viewDidLoad
 {
     [super viewDidLoad];
-    self.view.backgroundColor = UIColor.blackColor;
+    // Dopamine-style dark background
+    self.view.backgroundColor = [UIColor colorWithRed:0.10 green:0.10 blue:0.11 alpha:1];
 
-    gLogView = [[UITextView alloc] initWithFrame:self.view.bounds];
+    UILabel *title = [[UILabel alloc] initWithFrame:
+        CGRectMake(0, 54, self.view.bounds.size.width, 40)];
+    title.text = @"AVETest";
+    title.font = [UIFont boldSystemFontOfSize:32];
+    title.textColor = UIColor.whiteColor;
+    title.textAlignment = NSTextAlignmentCenter;
+    title.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    [self.view addSubview:title];
+
+    CGFloat bw = (self.view.bounds.size.width - 56) / 2;
+    UIButton *run = [self roundedButton:@"RUN SWEEP"
+                                  color:[UIColor colorWithRed:0.04 green:0.52 blue:1.0 alpha:1]
+                                  frame:CGRectMake(20, 106, bw, 48)];
+    [run addTarget:self action:@selector(runIPv6) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:run];
+
+    UIButton *copy = [self roundedButton:@"COPY LOG"
+                                   color:[UIColor colorWithRed:0.17 green:0.17 blue:0.18 alpha:1]
+                                   frame:CGRectMake(36 + bw, 106, bw, 48)];
+    [copy addTarget:self action:@selector(copyLog) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:copy];
+
+    UILabel *st = [[UILabel alloc] initWithFrame:
+        CGRectMake(0, 162, self.view.bounds.size.width, 20)];
+    st.text = @"iOS 18.7.8 · A12 · kernel probe";
+    st.font = [UIFont systemFontOfSize:12];
+    st.textColor = [UIColor colorWithWhite:0.55 alpha:1];
+    st.textAlignment = NSTextAlignmentCenter;
+    st.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    [self.view addSubview:st];
+
+    // log card
+    CGFloat cardY = 190;
+    UIView *card = [[UIView alloc] initWithFrame:
+        CGRectMake(12, cardY, self.view.bounds.size.width - 24,
+                   self.view.bounds.size.height - cardY - 12)];
+    card.backgroundColor = [UIColor colorWithRed:0.15 green:0.15 blue:0.16 alpha:1];
+    card.layer.cornerRadius = 14;
+    card.clipsToBounds = YES;
+    card.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view addSubview:card];
+
+    gLogView = [[UITextView alloc] initWithFrame:CGRectInset(card.bounds, 8, 8)];
     gLogView.editable = NO;
-    gLogView.backgroundColor = UIColor.blackColor;
-    gLogView.textColor = UIColor.greenColor;
-    gLogView.font = [UIFont monospacedSystemFontOfSize:9 weight:UIFontWeightRegular];
+    gLogView.backgroundColor = UIColor.clearColor;
+    gLogView.textColor = [UIColor colorWithRed:0.92 green:0.92 blue:0.95 alpha:1];
+    gLogView.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightRegular];
     gLogView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    [self.view addSubview:gLogView];
+    [card addSubview:gLogView];
+}
 
-    UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
-    [btn setTitle:@"RUN RECON" forState:UIControlStateNormal];
-    btn.titleLabel.font = [UIFont boldSystemFontOfSize:28];
-    btn.backgroundColor = UIColor.darkGrayColor;
-    btn.frame = CGRectMake(40, 60, self.view.bounds.size.width - 80, 60);
-    btn.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    [btn addTarget:self action:@selector(runRecon) forControlEvents:UIControlEventTouchUpInside];
-    [self.view addSubview:btn];
-
-    UIButton *btn2 = [UIButton buttonWithType:UIButtonTypeSystem];
-    [btn2 setTitle:@"RUN IPV6 (28972)" forState:UIControlStateNormal];
-    btn2.titleLabel.font = [UIFont boldSystemFontOfSize:28];
-    btn2.backgroundColor = UIColor.darkGrayColor;
-    btn2.frame = CGRectMake(40, 130, self.view.bounds.size.width - 80, 60);
-    btn2.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    [btn2 addTarget:self action:@selector(runIPv6) forControlEvents:UIControlEventTouchUpInside];
-    [self.view addSubview:btn2];
+- (void)copyLog
+{
+    NSString *txt = gLogBuf.length ? gLogBuf : (gLogView.text ?: @"");
+    [UIPasteboard generalPasteboard].string = txt;
+    printf("[i] UI: log copied to pasteboard (%lu chars)\n",
+           (unsigned long)txt.length);
 }
 
 - (void)runRecon
