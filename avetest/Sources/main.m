@@ -2715,12 +2715,9 @@ static void ds_probe(void)
         decmpfs_abyss();          // decmpfs bytes_read underflow -> uninit kernel pages
         decmpfs_rsrc_fuzz();      // ResourceFork end_offset table -> OOB write hunt
         jpeg_fuzz43816();          // 43816 JPEG UAF - alive on 18.7.8, hottest lead
-        ave_raw_probes();          // 64747 raw userclient (expect e00002e2)
+        ave_raw_probes();          // 64747 raw userclient (cheap, expect e00002e2)
         ave_recon();               // 64747 VT HEVC 10-bit multipass dims fuzz
-        ipv6_recon();              // 28972 sbcreatecontrol_mbuf OOB + spray
-        cmsg_leak_test();
-        groom_kaslr_probe();
-        mcast_stress();
+        // trimmed: ipv6_recon (28972 needs root), cmsg/groom/mcast already clean
         printf("[i] AVETest: slim sweep finished\n");
     });
 }
