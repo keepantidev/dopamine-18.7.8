@@ -286,22 +286,23 @@ static kern_return_t jfz_call(io_connect_t c, uint32_t sel, const void *in,
     return IOConnectCallStructMethod(c, sel, in, inSize, out, outSize);
 }
 
+static char g_jpeg_stage[160];
+static unsigned g_jpeg_cases, g_jpeg_bad;
+
 static void jfz_case(io_connect_t c, uint32_t sel, AJPEGStruct *in,
                      const char *tag)
 {
     AJPEGStruct out = {0};
     size_t osz = sizeof(out);
-    printf("[i] 43816: %s sel=%u src=%u dst=%u f04=%#x f0c=%#x f10=%#x "
-           "f1c=%#x w=%u h=%u fl=%#x xo=%u yo=%u sub=%u tok=%#llx/%#llx "
-           "f40=%#llx cd=%u ow=%u oh=%u f54=%#x\n",
-           tag, sel, in->sourceID, in->destID, in->field_04, in->field_0C,
-           in->field_10, in->field_1C, in->width, in->height, in->flags,
-           in->xOffset, in->yOffset, in->subsampling,
-           (unsigned long long)in->asyncToken,
-           (unsigned long long)in->asyncToken2,
-           (unsigned long long)in->field_40, in->codecID,
-           in->outWidth, in->outHeight, in->field_54);
-    fflush(stdout);
+    // stage for crash-handler forensics; params logged only on anomaly
+    snprintf(g_jpeg_stage, sizeof(g_jpeg_stage),
+             "jpeg %s src=%u dst=%u f04=%#x f0c=%#x f10=%#x w=%u h=%u "
+             "tok=%#llx cd=%u ow=%u oh=%u",
+             tag, in->sourceID, in->destID, in->field_04, in->field_0C,
+             in->field_10, in->width, in->height,
+             (unsigned long long)in->asyncToken, in->codecID,
+             in->outWidth, in->outHeight);
+    g_oursword_stage = g_jpeg_stage;
     // sync decode (asyncToken==0) hangs forever in AppleJPEGDriver on
     // XS/18.7.8 - completion never arrives without camera pipeline.
     // Force async so every case exercises parse/queue then returns.
@@ -310,9 +311,15 @@ static void jfz_case(io_connect_t c, uint32_t sel, AJPEGStruct *in,
     if (!tin.asyncToken && !tin.asyncToken2)
         tin.asyncToken = 0xF000 + (++tokctr & 0xFFF);
     kern_return_t kr = jfz_call(c, sel, &tin, sizeof(tin), &out, &osz);
-    printf("[i] 43816: %s kr=%#x\n", tag, kr);
-    sum_line("jpeg %s -> %#x", tag, kr); // live feed: shows alive vs wedged
-    fflush(stdout);
+    g_jpeg_cases++;
+    if (kr != KERN_SUCCESS) {
+        g_jpeg_bad++;
+        printf("[i] 43816: %s -> %#x (src=%u dst=%u w=%u h=%u tok=%#llx)\n",
+               tag, kr, tin.sourceID, tin.destID, tin.width, tin.height,
+               (unsigned long long)tin.asyncToken);
+    }
+    if ((g_jpeg_cases & 15) == 0)
+        sum_line("jpeg: %u cases, %u nonzero", g_jpeg_cases, g_jpeg_bad);
     usleep(3000); // pace async submits - never-completing queue wedges fast
 }
 
@@ -363,6 +370,7 @@ static void svc_open_census(void)
             continue;
         }
         int cnt = 0;
+        uint32_t openmask = 0;
         io_service_t s;
         while ((s = IOIteratorNext(it)) != IO_OBJECT_NULL) {
             cnt++;
@@ -371,17 +379,22 @@ static void svc_open_census(void)
                     io_connect_t conn = MACH_PORT_NULL;
                     kern_return_t okr = IOServiceOpen(s, mach_task_self(), t, &conn);
                     if (okr == KERN_SUCCESS && conn) {
-                        printf("[i] census %-28s #%d type%u OPEN\n", svcs[i], cnt, t);
+                        openmask |= 1u << t;
                         IOServiceClose(conn);
-                    } else if (t == 0 || okr != 0xe00002c7 /*kIOReturnUnsupported*/) {
-                        printf("[i] census %-28s #%d type%u kr=%#x\n", svcs[i], cnt, t, okr);
                     }
                 }
             }
             IOObjectRelease(s);
         }
         IOObjectRelease(it);
-        printf("[i] census %-28s instances=%d\n", svcs[i], cnt);
+        if (openmask)
+            printf("[i] census %-28s inst=%d OPEN types=%s\n", svcs[i], cnt,
+                   ({ static char tb[40]; int p = 0;
+                      for (uint32_t t = 0; t < 8; t++)
+                          if (openmask & (1u << t)) p += snprintf(tb + p, sizeof(tb) - p, "t%u,", t);
+                      tb[p ? p - 1 : 0] = 0; tb; }));
+        else
+            printf("[i] census %-28s inst=%d closed\n", svcs[i], cnt);
         fflush(stdout);
     }
     printf("[i] census: done\n");
@@ -780,23 +793,6 @@ static void ave_enum_encoders(void)
         return;
     }
     NSArray *arr = (__bridge NSArray *)list;
-    if (arr.count) {
-        id first = arr[0];
-        id keys = [first respondsToSelector:@selector(allKeys)]
-                   ? [first performSelector:@selector(allKeys)] : nil;
-        printf("[i] ave: enc[0] class=%s keys=%s\n",
-               [[first class] description].UTF8String,
-               [[keys description] description].UTF8String);
-        if ([first isKindOfClass:[NSDictionary class]]) {
-            for (id k in [(NSDictionary *)first allKeys]) {
-                id v = [(NSDictionary *)first objectForKey:k];
-                printf("[i] ave:   key=%s val=%s class=%s\n",
-                       [[k description] UTF8String],
-                       v ? [[v description] UTF8String] : "nil",
-                       v ? [[v class] description].UTF8String : "nil");
-            }
-        }
-    }
     for (NSDictionary *d in arr) {
         NSString *eid = d[(__bridge NSString *)K_ENC_ID];
         NSString *name = d[(__bridge NSString *)K_ENC_NAME];
@@ -856,9 +852,9 @@ static void ave_scan_supkeys(CFDictionaryRef sup)
 static void ave_setprop_log(VTCompressionSessionRef ses, CFStringRef key, CFTypeRef val,
                             const char *what)
 {
-    if (!key) { printf("[i] ave:   no key for %s\n", what); return; }
+    if (!key) return;
     OSStatus sr = VTSessionSetProperty(ses, key, val);
-    printf("[i] ave:   set %s -> %d\n", what, (int)sr);
+    if (sr != noErr) printf("[i] ave:   set %s -> %d\n", what, (int)sr);
 }
 
 #define AVE_GUARD(stage_) do { \
@@ -889,9 +885,6 @@ static int ave_try(int w, int h, CMVideoCodecType codec, OSType pf,
                    NSDictionary *spec, int useMP, const char *tag)
 {
     AVE_GUARD("create");
-    printf("[i] ave: try %s %dx%d codec=0x%x pf=0x%x spec=%d mp=%d\n",
-           tag, w, h, (unsigned)codec, (unsigned)pf, spec != nil, useMP);
-    ave_log_mem("pre-try");
     NSDictionary *attrs = @{
         (__bridge NSString *)K_PIXFMT: @(pf),
         (__bridge NSString *)K_IOSURF: @{},
@@ -900,15 +893,9 @@ static int ave_try(int w, int h, CMVideoCodecType codec, OSType pf,
     OSStatus rc = VTCompressionSessionCreate(kCFAllocatorDefault, w, h,
         codec, (__bridge CFDictionaryRef)spec, (__bridge CFDictionaryRef)attrs,
         NULL, ave_output_cb, NULL, &ses);
-    printf("[i] ave:   create -> %d (%p)\n", (int)rc, ses);
-    if (rc != noErr || !ses) { AVE_UNGUARD(); return 0; }
-
-    CFTypeRef encID = NULL;
-    if (VTSessionCopyProperty(ses, K_ENCODER_ID,
-                              kCFAllocatorDefault, &encID) == noErr && encID) {
-        printf("[i] ave:   encoderID=%s\n",
-               [(__bridge id)encID description].UTF8String);
-        CFRelease(encID);
+    if (rc != noErr || !ses) {
+        printf("[i] ave: %s %dx%d create -> %d\n", tag, w, h, (int)rc);
+        AVE_UNGUARD(); return 0;
     }
 
     if (!gKeyMPS && !gKeyOBD && !gKeyEQP) {
@@ -938,7 +925,7 @@ static int ave_try(int w, int h, CMVideoCodecType codec, OSType pf,
 
     g_oursword_stage = "prepare";
     OSStatus prc = VTCompressionSessionPrepareToEncodeFrames(ses);
-    printf("[i] ave:   prepare -> %d\n", (int)prc);
+    printf("[i] ave: %s %dx%d prepare -> %d\n", tag, w, h, (int)prc);
 
     // Encode is disabled entirely: the multipass encode path SIGSEGVs the
     // AppleVideoEncoder worker thread on teardown (seen on device at 1080p).
@@ -1268,6 +1255,7 @@ static void jpeg_uaf_probe(void)
         dispatch_group_async(vg, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             printf("[i] 20687: closing victim during sync\n");
             kern_return_t cr = IOServiceClose(victim);
+            (void)cr;
             printf("[i] 20687: victim close kr=%#x\n", cr);
         });
         dispatch_group_wait(vg, dispatch_time(DISPATCH_TIME_NOW, 25 * NSEC_PER_SEC));
