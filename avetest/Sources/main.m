@@ -2055,18 +2055,11 @@ static void wr32(uint8_t *b, size_t off, uint32_t v)
 static void wr64(uint8_t *b, size_t off, uint64_t v)
 { memcpy(b + off, &v, 8); }
 
-typedef void *io_connect_async_ref_t;   // absent from iOS SDK headers
-extern kern_return_t IOConnectCallAsyncStructMethod(
-    io_connect_t connection, uint32_t selector,
-    mach_port_t wake_port, io_connect_async_ref_t *reference,
-    const void *input, size_t inputCnt,
-    void *output, size_t *outputCnt);
-
 typedef struct {
     io_connect_t conn;
     uint8_t *in;
     mach_port_t wake;
-    io_connect_async_ref_t ref;
+    uint64_t ref[4];
     kern_return_t kr;
     unsigned char out[0x20];
     size_t outsz;
@@ -2076,7 +2069,7 @@ static void *ave2_async_thr(void *arg)
 {
     ave2_async_t *a = (ave2_async_t *)arg;
     a->kr = IOConnectCallAsyncStructMethod(a->conn, AVE2_SEL_CONFIGURE,
-                                          a->wake, &a->ref,
+                                          a->wake, a->ref, 4,
                                           a->in, AVE2_CFG_IN,
                                           a->out, &a->outsz);
     return NULL;
