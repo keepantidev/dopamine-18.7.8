@@ -3529,3 +3529,23 @@ Device test R11 (AVETest.ipa @ Downloads/avetest_r11): necp_race2_probe -
 per iter: 1 client + 8 flows, race REMOVE(client) vs 8x REMOVE_FLOW +
 3x same-client ADD_FLOW spam threads (reclaim regs with ->client==client).
 4000 iters. PANIC = confirmed CVE-2026-43778-class UAF.
+
+## R12 mega-build (run 46285637722) - all pieces merged
+
+New phases added to avetest sweep:
+- aio_kq_leak_probe: CVE-2026-84530 (AIO SIGEV_KEVENT -> kn_sdata leaks
+  aio_workq_entry KVA via PROC_PIDFDKQUEUE_EXTINFO). Port of
+  casestudies/CVE-2026-84530/poc-macos.c. Fixed iOS 27 -> live on 18.7.8.
+  Kernel heap pointer leak, not panic.
+- ipopt_uaf_probe: CVE-2026-43822 ip_input IP_OPTIONS UAF fuzz
+  (8 threads x 60k: setsockopt IP_OPTIONS LSRR/SSRR/RR/TS/SEC/SID +
+  sendto loopback). research/ipopt_uaf_fuzz.c ported.
+- necp_race2_probe (from R11): REMOVE_FLOW x8 vs REMOVE(client) +
+  same-client ADD_FLOW reclaim spam.
+
+Skipped (not portable/low value): CVE-2026-39868 DTrace DOF (root-only),
+CVE-2026-28827 NetFS XPC (macOS), CVE-2026-65371 IOService console leak
+(needs interest-notifier port, deferred), m2scaler IOSurface KVA leak
+(needs scaler request trigger, deferred), DirtySlide full exploit.
+
+IPAs: Downloads/avetest_r12/AVETest-ipa/AVETest.ipa + hidgate4-ipa/hidgate4.ipa
