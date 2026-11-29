@@ -311,6 +311,7 @@ static void jfz_case(io_connect_t c, uint32_t sel, AJPEGStruct *in,
         tin.asyncToken = 0xF000 + (++tokctr & 0xFFF);
     kern_return_t kr = jfz_call(c, sel, &tin, sizeof(tin), &out, &osz);
     printf("[i] 43816: %s kr=%#x\n", tag, kr);
+    sum_line("jpeg %s -> %#x", tag, kr); // live feed: shows alive vs wedged
     fflush(stdout);
     usleep(3000); // pace async submits - never-completing queue wedges fast
 }
@@ -765,8 +766,8 @@ static void jpeg_fuzz43816(void)
 
     // Phase B: single-field extremes (async token set -> non-blocking submit,
     // still exercises parse/queue paths; panic anywhere = hit)
-    static const uint32_t EV[] = {0, 1, 2, 0x10, 0x100, 0x1000,
-                                  0x7fffffff, 0x80000000, 0xfffffffe, 0xffffffff};
+    static const uint32_t EV[] = {0, 1, 0x1000,
+                                  0x7fffffff, 0x80000000, 0xffffffff};
     // offsets verified vs packed AJPEGStruct (0x58 bytes)
     struct { const char *name; size_t off; } fields[] = {
         {"field_04",  4}, {"field_0C", 12}, {"field_10", 16},
@@ -788,8 +789,8 @@ static void jpeg_fuzz43816(void)
         }
     }
     // asyncToken / asyncToken2 / field_40 64-bit extremes
-    static const uint64_t EV64[] = {0, 1, 0xffffffffffffffffULL,
-                                    0x8000000000000000ULL, 0x4141414141414141ULL};
+    static const uint64_t EV64[] = {0, 0xffffffffffffffffULL,
+                                    0x4141414141414141ULL};
     for (unsigned v = 0; v < sizeof(EV64)/sizeof(EV64[0]); v++) {
         AJPEGStruct in = base;
         in.asyncToken = EV64[v];
@@ -834,7 +835,7 @@ static void jpeg_fuzz43816(void)
         CFRelease(ds);
     }
     // declared dims vs real surface mismatches (sync, capped to stay fast)
-    static const uint32_t DIMV[] = {32, 64, 128, 512, 1024, 2048, 4096, 0};
+    static const uint32_t DIMV[] = {64, 512, 2048, 0};
     for (unsigned i = 0; i < sizeof(DIMV)/sizeof(DIMV[0]); i++) {
         AJPEGStruct in;
         jpeg_fill(&in, sID, dID, DIMV[i], DIMV[i], 0, 0, 0);
@@ -896,7 +897,7 @@ static void jpeg_fuzz43816(void)
         NSMutableData *mut = [fjpeg mutableCopy];
         uint8_t *jb = (uint8_t *)mut.mutableBytes;
         unsigned hits = 0;
-        for (unsigned it = 0; it < 300 && !g_jpeg_stop; it++) {
+        for (unsigned it = 0; it < 80 && !g_jpeg_stop; it++) {
             // random mutations
             unsigned nmut = 1 + (arc4random() % 8);
             for (unsigned m = 0; m < nmut; m++)
@@ -913,6 +914,16 @@ static void jpeg_fuzz43816(void)
             snprintf(tag, sizeof(tag), "jpegmut-%u", it);
             jfz_case(c, 1, &in, tag);
             hits++;
+            // driver queue never drains (jobs can't complete from sandbox):
+            // reconnect every 24 submits in case slots are per-connection
+            if ((it % 24) == 23) {
+                IOServiceClose(c); c = 0;
+                if (IOServiceOpen(svc, mach_task_self(), 0, &c) != KERN_SUCCESS || !c) {
+                    printf("[i] 43816: reconnect failed, stopping jpegmut\n");
+                    break;
+                }
+                sum_line("jpeg: conn recycled at it=%u", it);
+            }
             if (it % 50 == 49) { // restore pristine jpeg
                 IOSurfaceLock(fsrc, 0, NULL);
                 memcpy(IOSurfaceGetBaseAddress(fsrc), fjpeg.bytes, jlen);
@@ -933,7 +944,7 @@ static void jpeg_fuzz43816(void)
     for (int t = 0; t < 3; t++) {
         dispatch_group_async(cg, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             char ctag[64];
-            for (int it = 0; it < 150 && !g_jpeg_stop; it++) {
+            for (int it = 0; it < 20 && !g_jpeg_stop; it++) {
                 io_connect_t tc = 0;
                 if (IOServiceOpen(svc, mach_task_self(), 0, &tc) != KERN_SUCCESS || !tc)
                     break;
