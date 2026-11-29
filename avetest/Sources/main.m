@@ -2806,10 +2806,10 @@ static void ds_probe(void)
         decmpfs_leak();           // 113910 LZBITMAP kernel mem disclosure (KASLR!)
         decmpfs_abyss();          // decmpfs bytes_read underflow -> uninit kernel pages
         decmpfs_rsrc_fuzz();      // ResourceFork end_offset table -> OOB write hunt
-        jpeg_fuzz43816();          // 43816 JPEG UAF - alive on 18.7.8, hottest lead
         ave_raw_probes();          // 64747 raw userclient (cheap, expect e00002e2)
         ave_recon();               // 64747 VT HEVC 10-bit multipass dims fuzz
         ane_recon();               // ANE DirectPath selmap - 28928/43748/84494/112696 live
+        jpeg_fuzz43816();          // 43816 JPEG UAF - LAST: sync cases can hang driver
         // trimmed: ipv6_recon (28972 needs root), cmsg/groom/mcast already clean
         printf("[i] AVETest: slim sweep finished\n");
     });
