@@ -3454,3 +3454,42 @@ NEXT ACTIONS:
 3. 27.2 kernel CVE localization needs XNU source diffing — no
    kernelcache for 26.x/27.x on A12, so pattern-match via PoC-less
    advisories only. Realistic: fuzz reachable syscalls/drivers.
+
+=== 2026-11-29 static kernel patch-map session (no device) ===
+
+ANE CVE-2026-43748 (H11ANEIn prewire OOB write):
+- Fix shipped ONLY in iOS 26.6 (iPhone 11+); NOT in 18.7.10 advisory
+  => 18.7.8 A12 very likely vulnerable. H11ANEIn type=1 opens
+  unentitled (R8 census). R10 AVETest IPA built with ported PoC
+  (254-input MIL model + mach-msg spray + 40x doEvaluateDirectWithModel).
+  Device test pending user decision.
+
+FULL KERNEL DIFF 18.7.8->18.7.10 (kc_1878_xs vs kc_18710, both A12):
+- mn_diff.py: mnemonic-sequence hash diff over all 19453 kernel funcs
+  => 108 changed functions (full patch surface, vs ~9 found earlier
+  in 12 hand-picked TUs).
+- attr_candidates.py: string-xref attribution => subsystem map in
+  kernelcache_diff/attr_candidates_out.txt.
+
+KEY PATCH SITES:
+- ip_input.c (CVE-2026-43822 IP option UAF): lookup call arg changed
+  from [pkt+0xc] (attacker-influenced) to register; NULL check
+  inverted; lock/unlock pair added. Reachable via setsockopt
+  (IP_OPTIONS)+sendto(127.0.0.1). Trigger draft:
+  research/ipopt_uaf_fuzz.c (all IP option TLVs, 8 threads).
+- NECP cluster REWORKED: necp_get_tlv_at_offset / necp_buffer_write_
+  tlv_validate / necp_session_trie_* / necp_client_add/remove/copy /
+  necp_update_all_clients all changed. TLV path now has bounds checks
+  + brk panics. Likely CVE-2026-43724/64760 territory. necp_open works
+  from sandbox (R8) => reachable.
+- uipc_socket.c: added type check [obj+8] vs 0x1e/2 + flag clears.
+- PF_KEY netkey/key.c: ~10 funcs changed (key_add/update/delete/
+  migrate/spdadd) - probably unreachable from sandbox, deprioritized.
+- pf.c packet filter changed - likely root-only, deprioritized.
+- Skywalk/nexus ~20 funcs changed - hardening, reachability unclear.
+- ip6_input/ip6_output/vm_map/uipc_socket2/vfs/bpf/cluster I/O also
+  touched (matches advisory kernel CVE count).
+
+NEXT: pair NECP changed funcs A<->B precisely, identify which syscall
+path (necp_client params TLV?) carries the bug; check whether our R8
+NECP probe hit the right bug (flow_registration vs TLV/session).
