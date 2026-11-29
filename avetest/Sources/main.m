@@ -264,9 +264,17 @@ static void jfz_case(io_connect_t c, uint32_t sel, AJPEGStruct *in,
            (unsigned long long)in->field_40, in->codecID,
            in->outWidth, in->outHeight, in->field_54);
     fflush(stdout);
-    kern_return_t kr = jfz_call(c, sel, in, sizeof(*in), &out, &osz);
+    // sync decode (asyncToken==0) hangs forever in AppleJPEGDriver on
+    // XS/18.7.8 - completion never arrives without camera pipeline.
+    // Force async so every case exercises parse/queue then returns.
+    AJPEGStruct tin = *in;
+    static unsigned tokctr = 0;
+    if (!tin.asyncToken && !tin.asyncToken2)
+        tin.asyncToken = 0xF000 + (++tokctr & 0xFFF);
+    kern_return_t kr = jfz_call(c, sel, &tin, sizeof(tin), &out, &osz);
     printf("[i] 43816: %s kr=%#x\n", tag, kr);
     fflush(stdout);
+    usleep(3000); // pace async submits - never-completing queue wedges fast
 }
 
 static IOSurfaceRef jfz_dst_fmt(uint32_t w, uint32_t h, uint32_t fmt, uint32_t bpe)
@@ -749,6 +757,7 @@ static void jpeg_fuzz43816(void)
         static const size_t szs[] = {0x40, 0x50, 0x58, 0x60, 0x80, 0x100};
         for (int i = 0; i < 6; i++) {
             AJPEGStruct in = base;
+            in.asyncToken = 0xB100 + i; // async - sync decode hangs driver
             char tag[32]; snprintf(tag, sizeof(tag), "size-%#zx", szs[i]);
             AJPEGStruct out = {0}; size_t osz = sizeof(out);
             printf("[i] 43816: %s in=%#zx\n", tag, szs[i]); fflush(stdout);
