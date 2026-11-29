@@ -2443,8 +2443,9 @@ static void ane_prewire_probe(void)
     }
     printf("[i] ane: ANE classes resolved\n");
 
+    // xcodegen flattens Resources/ into the bundle root, so the MIL
+    // assets (model.mil/options.plist/weights1.bin) sit at resourcePath.
     NSString *model_path = [NSBundle mainBundle].resourcePath;
-    model_path = [model_path stringByAppendingPathComponent:@"model"];
     NSFileManager *fm = [NSFileManager defaultManager];
     BOOL is_dir = NO;
     if (![fm fileExistsAtPath:[model_path stringByAppendingPathComponent:@"model.mil"]
