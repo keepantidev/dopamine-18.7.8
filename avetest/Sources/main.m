@@ -2788,7 +2788,7 @@ static void ds_probe(void)
         jpeg_fuzz43816();          // 43816 JPEG UAF - alive on 18.7.8, hottest lead
         ave_raw_probes();          // 64747 raw userclient (cheap, expect e00002e2)
         ave_recon();               // 64747 VT HEVC 10-bit multipass dims fuzz
-        // ane_recon();             // disabled: bisect black-screen issue
+        ane_recon();               // ANE DirectPath selmap - 28928/43748/84494/112696 live
         // trimmed: ipv6_recon (28972 needs root), cmsg/groom/mcast already clean
         printf("[i] AVETest: slim sweep finished\n");
     });
