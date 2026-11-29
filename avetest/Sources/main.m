@@ -2234,111 +2234,108 @@ static void decmpfs_abyss(void)
 // trusts it for write positioning without validation -> OOB kernel write.
 // Fuzz table_size / offsets / chunk counts / decmpfs type+usize combos.
 // Panic anywhere = primitive found; clean finish = surface is read-only.
+// rsrcfz v2: open() validates decmpfs -> garbage tables die with EINVAL
+// before reaching the decoder. New strategy: build VALID tables, then
+// create *consistency mismatches* that pass open but confuse pagein:
+//  - usize implies more 64kB chunks than the table has entries
+//    => decoder reads end_offset[] past the table into chunk data
+//  - table_size field lies about entry count / data start
+//  - duplicate end_offsets (zero-size chunks), truncated last offset
+// Histogram of mk/open/mmap/touch outcomes printed at end.
+static int g_rsz_mkfail, g_rsz_openfail, g_rsz_mmapfail, g_rsz_touched;
+
+// build resource fork: table_size=(K+1)*4, K ascending end_offsets,
+// then `dlen` bytes of chunk payload. Returns blob length.
+static size_t rsrc_build(uint8_t *b, size_t cap, uint32_t table_size,
+                         const uint32_t *offs, int k, size_t dlen)
+{
+    memset(b, 0, cap);
+    memcpy(b, &table_size, 4);
+    for (int i = 0; i < k; i++) memcpy(b + 4 + 4 * i, &offs[i], 4);
+    size_t data_at = table_size < cap ? table_size : cap;
+    memset(b + data_at, 0x41, dlen < cap - data_at ? dlen : cap - data_at);
+    return data_at + dlen < cap ? data_at + dlen : cap;
+}
+
 static void decmpfs_rsrc_fuzz(void)
 {
-    printf("[i] rsrcfz: ResourceFork table write-fuzz start\n");
+    printf("[i] rsrcfz: ResourceFork consistency fuzz v2 start\n");
     NSString *dir = NSTemporaryDirectory();
     NSString *path = [dir stringByAppendingPathComponent:@"rsfz.bin"];
     const char *cpath = path.UTF8String;
 
-    // evil offset patterns for end_offset[i]
-    static const uint32_t EO[] = {
-        0, 1, 4, 8, 0x10, 0x100, 0x1000, 0x7fff, 0x8000,
-        0xffff, 0x10000, 0x7fffffff, 0x80000000, 0xffffff00, 0xffffffff
-    };
-    // decmpfs types that use ResourceFork: 8,10,12,14 (+4 inline variant)
-    static const int TYPES[] = {8, 10, 12, 14, 4};
-    static const uint64_t USZ[] = {0, 1, 4096, 65536, 0x100000, 0x1000000, 0xffffffffffffffffULL};
-
     uint8_t rsrc[3800];
-    char tag[96];
-    int iter = 0, attempts = 0;
+    int attempts = 0;
+    g_rsz_mkfail = g_rsz_openfail = g_rsz_mmapfail = g_rsz_touched = 0;
 
-    // Phase A: fixed 8-entry table, mutate each offset position independently
+    // baseline: K chunks each 2 bytes stored, usize = K*64kB
+    // mutation classes applied per (type,K,usize_chunks) combo
+    static const int TYPES[] = {10, 12, 14};
+    // usize in chunks: table will have fewer/more entries than this
+    static const int UCH[] = {4, 8, 16, 64, 256};
+    static const int TBL[] = {1, 4, 8, 16};
+
     for (unsigned t = 0; t < sizeof(TYPES)/sizeof(TYPES[0]); t++) {
-        for (unsigned u = 0; u < sizeof(USZ)/sizeof(USZ[0]); u++) {
-            for (unsigned pos = 0; pos < 8; pos++) {
-                for (unsigned e = 0; e < sizeof(EO)/sizeof(EO[0]); e++) {
+        for (unsigned uc = 0; uc < sizeof(UCH)/sizeof(UCH[0]); uc++) {
+            for (unsigned tb = 0; tb < sizeof(TBL)/sizeof(TBL[0]); tb++) {
+                for (int mut = 0; mut < 6; mut++) {
                     attempts++;
-                    memset(rsrc, 0, sizeof(rsrc));
-                    uint32_t table = 9 * 4; // 8 chunks + terminator-ish
-                    memcpy(rsrc, &table, 4);
-                    // sane ascending baseline
-                    for (int i = 0; i < 8; i++) {
-                        uint32_t v = (uint32_t)(table + 4 * (i + 1));
-                        memcpy(rsrc + 4 + 4 * i, &v, 4);
+                    int K = TBL[tb];
+                    uint32_t table = (K + 1) * 4;
+                    uint32_t offs[20];
+                    // valid ascending offsets, 2 bytes per chunk
+                    uint32_t cur = table;
+                    for (int i = 0; i < K; i++) { cur += 2; offs[i] = cur; }
+                    // mutation classes
+                    switch (mut) {
+                    case 1: // table_size lies: claims fewer entries
+                        table = (K > 2 ? K - 2 : 1) * 4; break;
+                    case 2: // duplicate offsets -> zero-size chunks
+                        if (K > 2) { offs[K/2] = offs[K/2 - 1]; } break;
+                    case 3: // last offset truncated (chunk larger than data)
+                        if (K > 0) offs[K-1] = table + 1; break;
+                    case 4: // non-monotonic dip in the middle
+                        if (K > 4) offs[K/2] = table; break;
+                    case 5: // offset jumps far past blob
+                        if (K > 0) offs[K-1] = 0xfffff000; break;
                     }
-                    // poison one slot
-                    memcpy(rsrc + 4 + 4 * pos, &EO[e], 4);
-                    // small chunk payload after table
-                    memset(rsrc + table, 0x41, 64);
-                    size_t rlen = table + 64;
-
-                    int mk = decmpfs_mkfile(cpath, TYPES[t], USZ[u], rsrc, rlen, NULL, 0);
-                    if (mk != 0) {
-                        if (attempts <= 24) {
-                            printf("[i] rsrcfz: mkfail att=%d t=%d u=%llu mk=%d errno=%d\n",
-                                   attempts, TYPES[t], (unsigned long long)USZ[u], mk, errno);
-                            fflush(stdout);
-                        }
-                        continue;
-                    }
+                    size_t rlen = rsrc_build(rsrc, sizeof(rsrc), table,
+                                             offs, K, K * 2 + 64);
+                    uint64_t usize = (uint64_t)UCH[uc] * 65536;
+                    int mk = decmpfs_mkfile(cpath, TYPES[t], usize,
+                                            rsrc, rlen, NULL, 0);
+                    if (mk != 0) { g_rsz_mkfail++; continue; }
                     int mfd = open(cpath, O_RDONLY);
-                    if (mfd < 0) {
-                        if (attempts <= 24) {
-                            printf("[i] rsrcfz: openfail att=%d t=%d errno=%d\n",
-                                   attempts, TYPES[t], errno);
-                            fflush(stdout);
-                        }
-                        unlink(cpath); continue;
-                    }
-                    size_t msz = (USZ[u] > 0 && USZ[u] < (256*1024)) ? (size_t)USZ[u] : 65536;
+                    if (mfd < 0) { g_rsz_openfail++; unlink(cpath); continue; }
+                    size_t msz = usize > (4u<<20) ? (4u<<20) : (size_t)usize;
                     if (msz < 4096) msz = 4096;
                     uint8_t *m = mmap(NULL, msz, PROT_READ, MAP_PRIVATE, mfd, 0);
-                    if (m != MAP_FAILED) {
+                    if (m == MAP_FAILED) { g_rsz_mmapfail++; }
+                    else {
+                        // touch every 64kB chunk's second page -> force decode
                         volatile uint8_t acc = 0;
-                        for (size_t off = 0; off < msz; off += 16384)
+                        for (size_t off = 16384; off < msz; off += 65536)
                             acc ^= m[off];
                         (void)acc;
+                        g_rsz_touched++;
                         munmap(m, msz);
                     }
                     close(mfd);
                     unlink(cpath);
-                    iter++;
-                    if ((iter & 0x3f) == 0) {
-                        snprintf(tag, sizeof(tag), "rsrcfz iter=%d type=%d", iter, TYPES[t]);
-                        printf("[i] %s\n", tag); fflush(stdout);
+                    if ((attempts & 0x1f) == 0) {
+                        printf("[i] rsrcfz att=%d t=%d uc=%d tb=%d mut=%d "
+                               "mk=%d op=%d mm=%d ok=%d\n",
+                               attempts, TYPES[t], UCH[uc], TBL[tb], mut,
+                               g_rsz_mkfail, g_rsz_openfail, g_rsz_mmapfail,
+                               g_rsz_touched);
+                        fflush(stdout);
                     }
                 }
             }
         }
     }
-    printf("[i] rsrcfz: phase A done iter=%d attempts=%d\n", iter, attempts);
-
-    // Phase B: random table_size + random offsets blob
-    srand(0xC0FFEE);
-    for (int i = 0; i < 400; i++) {
-        memset(rsrc, 0, sizeof(rsrc));
-        size_t rlen = 4 + (rand() % 900) * 4;
-        if (rlen > sizeof(rsrc)) rlen = sizeof(rsrc);
-        for (size_t j = 0; j < rlen; j += 4)
-            *(uint32_t *)(rsrc + j) = (uint32_t)rand();
-        int mk = decmpfs_mkfile(cpath, 10, 0x40000, rsrc, rlen, NULL, 0);
-        if (mk != 0) continue;
-        int mfd = open(cpath, O_RDONLY);
-        if (mfd < 0) { unlink(cpath); continue; }
-        uint8_t *m = mmap(NULL, 0x40000, PROT_READ, MAP_PRIVATE, mfd, 0);
-        if (m != MAP_FAILED) {
-            volatile uint8_t acc = 0;
-            for (size_t off = 0; off < 0x40000; off += 16384) acc ^= m[off];
-            (void)acc;
-            munmap(m, 0x40000);
-        }
-        close(mfd);
-        unlink(cpath);
-        if ((i & 0x3f) == 0) { printf("[i] rsrcfz rand iter=%d\n", i); fflush(stdout); }
-    }
-    printf("[i] rsrcfz: fuzz done\n");
+    printf("[i] rsrcfz: done attempts=%d mkfail=%d openfail=%d mmapfail=%d touched=%d\n",
+           attempts, g_rsz_mkfail, g_rsz_openfail, g_rsz_mmapfail, g_rsz_touched);
 }
 
 // ===== ANE H11ANEIn DirectPath recon =====
@@ -2454,7 +2451,9 @@ static void jpeg_fuzz43816(void)
     for (unsigned f = 0; f < sizeof(fields)/sizeof(fields[0]); f++) {
         for (unsigned v = 0; v < sizeof(EV)/sizeof(EV[0]); v++) {
             AJPEGStruct in = base;
-            in.asyncToken = 0xB000 + f * 0x100 + v; // async, fast
+            // mostly SYNC now: async submits flooded codec queue (~1500 jobs)
+            // -> system lag + wedged camera. 1-in-4 stays async for coverage.
+            in.asyncToken = (v & 3) ? 0 : (0xB000 + f * 0x100 + v);
             *(uint32_t *)((char *)&in + fields[f].off) = EV[v];
             snprintf(tag, sizeof(tag), "fld-%s=%#x", fields[f].name, EV[v]);
             jfz_case(c, 1, &in, tag);
@@ -2582,8 +2581,7 @@ static void jpeg_fuzz43816(void)
             memcpy(IOSurfaceGetBaseAddress(fsrc), jb, jlen);
             IOSurfaceUnlock(fsrc, 0, NULL);
             AJPEGStruct in = base;
-            in.asyncToken = 0xE000 + it; // async mostly; every 16th sync
-            if (it % 16 == 0) in.asyncToken = 0;
+            in.asyncToken = (it % 4 == 0) ? (0xE000 + it) : 0; // 1-in-4 async
             snprintf(tag, sizeof(tag), "jpegmut-%u", it);
             jfz_case(c, 1, &in, tag);
             hits++;
@@ -2604,15 +2602,15 @@ static void jpeg_fuzz43816(void)
     printf("[i] 43816: churn start\n");
     g_jpeg_stop = 0;
     dispatch_group_t cg = dispatch_group_create();
-    for (int t = 0; t < 6; t++) {
+    for (int t = 0; t < 3; t++) {
         dispatch_group_async(cg, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             char ctag[64];
-            for (int it = 0; it < 400 && !g_jpeg_stop; it++) {
+            for (int it = 0; it < 150 && !g_jpeg_stop; it++) {
                 io_connect_t tc = 0;
                 if (IOServiceOpen(svc, mach_task_self(), 0, &tc) != KERN_SUCCESS || !tc)
                     break;
                 AJPEGStruct in = base;
-                in.asyncToken = (it & 1) ? (0xF000 + it) : 0;
+                in.asyncToken = (it % 8 == 0) ? (0xF000 + it) : 0; // rare async
                 in.codecID = arc4random() % 6;
                 in.subsampling = arc4random() % 6;
                 in.flags = arc4random() & 0xff;
