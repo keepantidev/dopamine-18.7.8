@@ -626,7 +626,13 @@ static void decmpfs_rsrc_fuzz(void)
                                             rsrc, rlen, NULL, 0);
                     if (mk != 0) { g_rsz_mkfail++; continue; }
                     int mfd = open(cpath, O_RDONLY);
-                    if (mfd < 0) { g_rsz_openfail++; unlink(cpath); continue; }
+                    if (mfd < 0) {
+                        g_rsz_openfail++;
+                        if (g_rsz_openfail <= 12)
+                            printf("[i] rsrcfz OPENFAIL att=%d t=%d uc=%d tb=%d mut=%d errno=%d (%s)\n",
+                                   attempts, TYPES[t], UCH[uc], TBL[tb], mut, errno, strerror(errno));
+                        unlink(cpath); continue;
+                    }
                     size_t msz = usize > (4u<<20) ? (4u<<20) : (size_t)usize;
                     if (msz < 4096) msz = 4096;
                     uint8_t *m = mmap(NULL, msz, PROT_READ, MAP_PRIVATE, mfd, 0);
