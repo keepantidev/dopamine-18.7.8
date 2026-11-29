@@ -3493,3 +3493,39 @@ KEY PATCH SITES:
 NEXT: pair NECP changed funcs A<->B precisely, identify which syscall
 path (necp_client params TLV?) carries the bug; check whether our R8
 NECP probe hit the right bug (flow_registration vs TLV/session).
+
+## 2026-11-29 (late) — NECP patch localization via mnemonic pairing
+
+Full-kernel mnemonic diff 18.7.8->18.7.10 (kc_1878_xs vs kc_18710, A12 fileset
+identical): 209 changed funcs. Paired NECP-region funcs (0x80c0000-0x8100000,
+248 vs 243) by mnemonic SequenceMatcher -> REAL changes:
+
+- necp_client_remove_flow  0x80ee850->0x80ef128 (0x4ac->0x554): added atomic
+  reg refcount (ldaddl/ldapr @reg+0x58), bounds check before [x23+0x88] deref,
+  magic bound cmp vs 0xf0000002, "necp_flow_registration_count underflow" panic.
+- necp_client_remove       0x80eb190->0x80eba10 (0x370->0x3c8): added matching
+  ldaddl/ldadd release protocol + new global counter.
+- necp_session_trie_dump_all 0x80c83c0->0x80c8994: loop iteration bound added.
+- necp_session_add_domain_trie 0x80c7bb4->0x80c8350: rewritten/shrunk 0x49c->0x2bc.
+- necp_client_copy: struct field offset 0x6c->0x70 (layout change).
+- Identical (string-offset noise only): necp_get_tlv_at_offset,
+  necp_buffer_write_tlv_validate(0x80c8260->0x80c881c is the validate fn,
+  only added counter dec @+0x694), big 0x2018 params parser, client_add,
+  client_remove internals, update_all_clients.
+
+Bug model (xnu main necp_client.c): REMOVE_FLOW unlinks reg from fd+global
+RB trees under NECP_FD_LOCK, drops lock, frees under NECP_CLIENT_LOCK.
+REMOVE(client) sweeps fd->flows under FD_LOCK (skips already-unlinked regs)
+then necp_destroy_client() frees ALL client->flow_registrations. A
+REMOVE_FLOW unlinked-but-not-yet-destroyed reg gets freed by destroy_client;
+the stale REMOVE_FLOW then reads freed reg->client. If kalloc slot reclaimed
+by same-client reg -> check passes -> destroys LIVE reg still in trees ->
+UAF/double-free. No refcount on 18.7.8; fix = atomic reg refcount.
+
+NOTE: necp_client_get_flow_statistics (action 27) does NOT exist in 18.7.8
+(strings absent) - it was the obvious second racer; not available.
+
+Device test R11 (AVETest.ipa @ Downloads/avetest_r11): necp_race2_probe -
+per iter: 1 client + 8 flows, race REMOVE(client) vs 8x REMOVE_FLOW +
+3x same-client ADD_FLOW spam threads (reclaim regs with ->client==client).
+4000 iters. PANIC = confirmed CVE-2026-43778-class UAF.
