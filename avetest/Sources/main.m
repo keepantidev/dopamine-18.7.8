@@ -2198,7 +2198,7 @@ static int aio_kq_open_fifo_pair(int *read_fd, int *write_fd)
     char path[1024];
     const char *tmp = getenv("TMPDIR");
     if (tmp == NULL) tmp = "/tmp/";
-    snlog_line(path, sizeof(path), "%saiofifo.%d.%u", tmp, getpid(), arc4random());
+    snprintf(path, sizeof(path), "%saiofifo.%d.%u", tmp, getpid(), arc4random());
     unlink(path);
     if (mkfifo(path, 0600) != 0) return -1;
     int rfd = open(path, O_RDONLY | O_NONBLOCK);
