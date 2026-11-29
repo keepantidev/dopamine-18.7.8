@@ -1928,6 +1928,77 @@ static IOSurfaceRef jfz_dst_fmt(uint32_t w, uint32_t h, uint32_t fmt, uint32_t b
     return IOSurfaceCreate((__bridge CFDictionaryRef)props);
 }
 
+// ===== IOKit service open census =====
+// Maps which kernel attack surfaces are reachable from the app sandbox on
+// XS/18.7.8 — needed to prioritize the 27.2-advisory CVEs (none backported).
+// For each class: instance count + IOServiceOpen kr for types 0..7.
+static void svc_open_census(void)
+{
+    static const char *svcs[] = {
+        // media/codec drivers (43816, 64747, 65407, 112689, 112705...)
+        "AppleJPEGDriver", "AppleAVE2Driver", "AppleAVE2", "AppleAVD",
+        "AppleH11ANEInterface", "H11ANEIn", "AppleM2ScalerCSCDriver",
+        // surfaces/framebuffer (112477 race, 112459 race, 64760 leak)
+        "IOSurfaceRoot", "IOSurface", "IOMobileFramebuffer",
+        // storage (112554 OOB read)
+        "IOBlockStorageDriver", "IOFlashStorage", "AppleARMStorage",
+        "IOMedia", "IOMobileStorage", "AppleEffaceableStorage",
+        "AppleAPFSContainer", "AppleAPFS",
+        // compression (113910 kernel mem disclose)
+        "AppleCompression", "AppleCompressedSwift",
+        // HID (112515 OOB read -> kernel mem)
+        "IOHIDEventService", "IOHIDSystem", "IOHIDDevice",
+        // wifi/skywalk (28819 packet_copy, Skywalk mem disclose)
+        "IOSkywalkFamily", "IO80211Family", "AppleBCMWLAN",
+        "IOSkywalkPacketPool", "IOSkywalkInterface",
+        // gpu (64691 GPU buffer overflow, IOGPUFamily diff)
+        "AGXAccelerator", "IOGPU", "IOGPUDevice",
+        // SEP/crypto (20637 SEPKeyStore UAF)
+        "AppleSEPManager", "AppleSEPKeyStore", "AppleKeyStore",
+        "AppleS8000AES", "AppleSPU",
+        // audio (86969 CoreAudio OOB write -> kernel)
+        "IOAudioEngine", "AppleAudioDMA", "AppleUSBAudio",
+        // misc kernel surfaces
+        "IOPMrootDomain", "IOResources", "IOTimeSync",
+        "AppleDialogSPMIPMUN", "AppleSMC", "AppleCharger",
+        "IOAccessoryManager", "AppleMultiTouchSPI",
+        "AppleT8015USBXDCI", "IOUSBHostDevice", "ApplePCIE",
+    };
+    int n = sizeof(svcs) / sizeof(svcs[0]);
+    printf("[i] census: scanning %d service classes\n", n);
+    for (int i = 0; i < n; i++) {
+        io_iterator_t it = 0;
+        kern_return_t mkr = IOServiceGetMatchingServices(kIOMainPortDefault,
+            IOServiceMatching(svcs[i]), &it);
+        if (mkr != KERN_SUCCESS || !it) {
+            printf("[i] census %-28s match kr=%#x\n", svcs[i], mkr);
+            continue;
+        }
+        int cnt = 0;
+        io_service_t s;
+        while ((s = IOIteratorNext(it)) != IO_OBJECT_NULL) {
+            cnt++;
+            if (cnt <= 2) { // open-probe first 2 instances only
+                for (uint32_t t = 0; t < 8; t++) {
+                    io_connect_t conn = MACH_PORT_NULL;
+                    kern_return_t okr = IOServiceOpen(s, mach_task_self(), t, &conn);
+                    if (okr == KERN_SUCCESS && conn) {
+                        printf("[i] census %-28s #%d type%u OPEN\n", svcs[i], cnt, t);
+                        IOServiceClose(conn);
+                    } else if (t == 0 || okr != 0xe00002c7 /*kIOReturnUnsupported*/) {
+                        printf("[i] census %-28s #%d type%u kr=%#x\n", svcs[i], cnt, t, okr);
+                    }
+                }
+            }
+            IOObjectRelease(s);
+        }
+        IOObjectRelease(it);
+        printf("[i] census %-28s instances=%d\n", svcs[i], cnt);
+        fflush(stdout);
+    }
+    printf("[i] census: done\n");
+}
+
 static void jpeg_fuzz43816(void)
 {
     printf("[i] 43816: AppleJPEGDriver UAF fuzz start\n");
@@ -2342,6 +2413,7 @@ static void ds_probe(void)
         oursword_open_log();
         // sweep: live leads first. jpeg_uaf removed - CVE-2026-20687 fixed in 18.7.7.
         // ds_probe removed from auto-run - map_and_slide EINVAL dead end.
+        svc_open_census();        // map reachable kernel attack surface first
         jpeg_fuzz43816();          // 43816 JPEG UAF - alive on 18.7.8, hottest lead
         ave_raw_probes();          // 64747 raw userclient (expect e00002e2)
         ave_recon();               // 64747 VT HEVC 10-bit multipass dims fuzz
