@@ -230,6 +230,8 @@ static void jpeg_fill(AJPEGStruct *in, uint32_t srcID, uint32_t dstID,
     in->flags = flags;
     in->asyncToken = token;
     in->codecID = codecID;
+}
+
 // ===== CVE-2026-43816 AppleJPEGDriver UAF fuzz =====
 // Fixed ONLY in iOS 26.6; absent from all 18.7.x advisories; kext code
 // verified identical 18.7.8->18.7.12 => alive on XS 18.7.8.
@@ -355,6 +357,7 @@ static void svc_open_census(void)
 // Fixed only in iOS 27.2/26.7.2 — kext code verified identical on
 // 18.7.8->18.7.12 => ALIVE on XS. PoC by Tucker Willenborg.
 // Reachability on iOS sandbox unknown: setxattr(com.apple.decmpfs) +
+// chflags(UF_COMPRESSED) + mmap may be denied — log every errno.
 static void put24lzb(uint8_t *d, uint32_t v)
 {
     d[0] = v & 0xff; d[1] = (v >> 8) & 0xff; d[2] = (v >> 16) & 0xff;
@@ -655,8 +658,6 @@ static void decmpfs_rsrc_fuzz(void)
            attempts, g_rsz_mkfail, g_rsz_openfail, g_rsz_mmapfail, g_rsz_touched);
 }
 
-// ===== ANE H11ANEIn DirectPath recon =====
-// census proved type1 opens from sandbox. CVE-2026-28928 (UAF),
 // ===== ANE H11ANEIn DirectPath recon =====
 // census proved type1 opens from sandbox. CVE-2026-28928 (UAF),
 // 43748/84494/112696 (OOB writes) live in this kext, fixed only in 27.2
