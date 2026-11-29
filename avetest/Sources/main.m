@@ -316,17 +316,6 @@ static void jfz_case(io_connect_t c, uint32_t sel, AJPEGStruct *in,
     usleep(3000); // pace async submits - never-completing queue wedges fast
 }
 
-static IOSurfaceRef jfz_dst_fmt(uint32_t w, uint32_t h, uint32_t fmt, uint32_t bpe)
-{
-    NSDictionary *props = @{
-        (id)kIOSurfaceWidth: @(w),
-        (id)kIOSurfaceHeight: @(h),
-        (id)kIOSurfaceBytesPerElement: @(bpe),
-        (id)kIOSurfacePixelFormat: @(fmt),
-    };
-    return IOSurfaceCreate((__bridge CFDictionaryRef)props);
-}
-
 // ===== IOKit service open census =====
 // Maps which kernel attack surfaces are reachable from the app sandbox on
 // XS/18.7.8 — needed to prioritize the 27.2-advisory CVEs (none backported).
@@ -738,77 +727,10 @@ static void jpeg_fuzz43816(void)
     AJPEGStruct base;
     jpeg_fill(&base, sID, dID, FW, FH, 0, 0, 0);
 
-    // Phase A: selector map — which selectors accept the 0x58 struct?
-    for (uint32_t sel = 0; sel <= 15; sel++) {
-        AJPEGStruct in = base; in.asyncToken = 0xA0 + sel;
-        AJPEGStruct out = {0}; size_t osz = sizeof(out);
-        kern_return_t kr = jfz_call(c, sel, &in, sizeof(in), &out, &osz);
-        printf("[i] 43816: selmap sel=%u kr=%#x osz=%lu\n",
-               sel, kr, (unsigned long)osz);
-        fflush(stdout);
-    }
-    // struct size variants on sel1
-    {
-        static const size_t szs[] = {0x40, 0x50, 0x58, 0x60, 0x80, 0x100};
-        for (int i = 0; i < 6; i++) {
-            AJPEGStruct in = base;
-            in.asyncToken = 0xB100 + i; // async - sync decode hangs driver
-            char tag[32]; snprintf(tag, sizeof(tag), "size-%#zx", szs[i]);
-            AJPEGStruct out = {0}; size_t osz = sizeof(out);
-            printf("[i] 43816: %s in=%#zx\n", tag, szs[i]); fflush(stdout);
-            kern_return_t kr = jfz_call(c, 1, &in, szs[i], &out, &osz);
-            printf("[i] 43816: %s kr=%#x\n", tag, kr); fflush(stdout);
-        }
-    }
-
     // baseline sync decode sanity
     jfz_case(c, 1, &base, "baseline-sync");
 
-    // Phase B: single-field extremes (async token set -> non-blocking submit,
-    // still exercises parse/queue paths; panic anywhere = hit)
-    static const uint32_t EV[] = {0, 1, 0x1000,
-                                  0x7fffffff, 0x80000000, 0xffffffff};
-    // offsets verified vs packed AJPEGStruct (0x58 bytes)
-    struct { const char *name; size_t off; } fields[] = {
-        {"field_04",  4}, {"field_0C", 12}, {"field_10", 16},
-        {"field_1C", 28}, {"width",    20}, {"height",   24},
-        {"xOffset",  36}, {"yOffset",  40}, {"subsampling",44},
-        {"flags",    32}, {"codecID",  72}, {"outWidth",76},
-        {"outHeight",80}, {"field_54", 84},
-    };
     char tag[64];
-    for (unsigned f = 0; f < sizeof(fields)/sizeof(fields[0]); f++) {
-        for (unsigned v = 0; v < sizeof(EV)/sizeof(EV[0]); v++) {
-            AJPEGStruct in = base;
-            // mostly SYNC now: async submits flooded codec queue (~1500 jobs)
-            // -> system lag + wedged camera. 1-in-4 stays async for coverage.
-            in.asyncToken = (v & 3) ? 0 : (0xB000 + f * 0x100 + v);
-            *(uint32_t *)((char *)&in + fields[f].off) = EV[v];
-            snprintf(tag, sizeof(tag), "fld-%s=%#x", fields[f].name, EV[v]);
-            jfz_case(c, 1, &in, tag);
-        }
-    }
-    // asyncToken / asyncToken2 / field_40 64-bit extremes
-    static const uint64_t EV64[] = {0, 0xffffffffffffffffULL,
-                                    0x4141414141414141ULL};
-    for (unsigned v = 0; v < sizeof(EV64)/sizeof(EV64[0]); v++) {
-        AJPEGStruct in = base;
-        in.asyncToken = EV64[v];
-        snprintf(tag, sizeof(tag), "tok=%#llx", (unsigned long long)EV64[v]);
-        jfz_case(c, 1, &in, tag);
-    }
-    for (unsigned v = 0; v < sizeof(EV64)/sizeof(EV64[0]); v++) {
-        AJPEGStruct in = base;
-        in.asyncToken2 = EV64[v];
-        snprintf(tag, sizeof(tag), "tok2=%#llx", (unsigned long long)EV64[v]);
-        jfz_case(c, 1, &in, tag);
-    }
-    for (unsigned v = 0; v < sizeof(EV64)/sizeof(EV64[0]); v++) {
-        AJPEGStruct in = base;
-        in.field_40 = EV64[v];
-        snprintf(tag, sizeof(tag), "f40=%#llx", (unsigned long long)EV64[v]);
-        jfz_case(c, 1, &in, tag);
-    }
     // invalid surface IDs
     for (unsigned v = 0; v < 4; v++) {
         uint32_t bad[] = {0, 1, 0xffffffff, sID + 0x10000};
@@ -822,35 +744,9 @@ static void jpeg_fuzz43816(void)
     }
 
     // Phase C: sync decode with plausible-but-wrong combos (decode actually runs)
-    // dst formats
-    static const uint32_t FMTS[] = {0x42475241, 0x41524742, 0x7230316c,
-                                    0x34323076, 0x3031386c, 0x58524742};
-    for (unsigned i = 0; i < sizeof(FMTS)/sizeof(FMTS[0]); i++) {
-        IOSurfaceRef ds = jfz_dst_fmt(FW, FH, FMTS[i], 4);
-        if (!ds) { printf("[i] 43816: fmt %#x create failed\n", FMTS[i]); continue; }
-        AJPEGStruct in;
-        jpeg_fill(&in, sID, IOSurfaceGetID(ds), FW, FH, 0, 0, 0);
-        snprintf(tag, sizeof(tag), "sync-fmt-%#x", FMTS[i]);
-        jfz_case(c, 1, &in, tag);
-        CFRelease(ds);
-    }
-    // declared dims vs real surface mismatches (sync, capped to stay fast)
-    static const uint32_t DIMV[] = {64, 512, 2048, 0};
-    for (unsigned i = 0; i < sizeof(DIMV)/sizeof(DIMV[0]); i++) {
-        AJPEGStruct in;
-        jpeg_fill(&in, sID, dID, DIMV[i], DIMV[i], 0, 0, 0);
-        snprintf(tag, sizeof(tag), "sync-dim-%u", DIMV[i]);
-        jfz_case(c, 1, &in, tag);
-        // declared small, out large
-        jpeg_fill(&in, sID, dID, FW, FH, 0, 0, 0);
-        in.outWidth = DIMV[i]; in.outHeight = DIMV[i];
-        snprintf(tag, sizeof(tag), "sync-outdim-%u", DIMV[i]);
-        jfz_case(c, 1, &in, tag);
-    }
     // buffer-size fields plausible mismatches (sync)
     {
-        uint32_t bs[] = {0, 1, 0x100, FW*FH, FW*FH*4, FW*FH*2,
-                         0x7fffffff, 0xffffffff};
+        uint32_t bs[] = {0, 1, FW*FH, FW*FH*4, 0xffffffff};
         for (unsigned i = 0; i < sizeof(bs)/sizeof(bs[0]); i++) {
             AJPEGStruct in = base;
             in.field_04 = bs[i];
@@ -864,32 +760,6 @@ static void jpeg_fuzz43816(void)
             jfz_case(c, 1, &in, tag);
         }
     }
-    // codecID sweep sync
-    for (uint32_t cd = 0; cd <= 8; cd++) {
-        AJPEGStruct in = base; in.codecID = cd;
-        snprintf(tag, sizeof(tag), "sync-cd-%u", cd);
-        jfz_case(c, 1, &in, tag);
-    }
-    // subsampling / offsets / flags sync combos
-    for (uint32_t sub = 0; sub <= 8; sub++) {
-        AJPEGStruct in = base; in.subsampling = sub;
-        snprintf(tag, sizeof(tag), "sync-sub-%u", sub);
-        jfz_case(c, 1, &in, tag);
-    }
-    for (uint32_t fl = 0; fl <= 0xff; fl += 0x55) {
-        AJPEGStruct in = base; in.flags = fl;
-        snprintf(tag, sizeof(tag), "sync-fl-%#x", fl);
-        jfz_case(c, 1, &in, tag);
-    }
-    {
-        uint32_t offs[] = {1, 16, FW/2, FW-1, FW, FW+1, 0x7fffffff, 0xffffffff};
-        for (unsigned i = 0; i < sizeof(offs)/sizeof(offs[0]); i++) {
-            AJPEGStruct in = base;
-            in.xOffset = offs[i]; in.yOffset = offs[i];
-            snprintf(tag, sizeof(tag), "sync-off-%#x", offs[i]);
-            jfz_case(c, 1, &in, tag);
-        }
-    }
 
     // Phase D: malformed JPEG payloads — mutate src surface bytes
     {
@@ -897,7 +767,7 @@ static void jpeg_fuzz43816(void)
         NSMutableData *mut = [fjpeg mutableCopy];
         uint8_t *jb = (uint8_t *)mut.mutableBytes;
         unsigned hits = 0;
-        for (unsigned it = 0; it < 80 && !g_jpeg_stop; it++) {
+        for (unsigned it = 0; it < 60 && !g_jpeg_stop; it++) {
             // random mutations
             unsigned nmut = 1 + (arc4random() % 8);
             for (unsigned m = 0; m < nmut; m++)
@@ -944,7 +814,7 @@ static void jpeg_fuzz43816(void)
     for (int t = 0; t < 3; t++) {
         dispatch_group_async(cg, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             char ctag[64];
-            for (int it = 0; it < 20 && !g_jpeg_stop; it++) {
+            for (int it = 0; it < 12 && !g_jpeg_stop; it++) {
                 io_connect_t tc = 0;
                 if (IOServiceOpen(svc, mach_task_self(), 0, &tc) != KERN_SUCCESS || !tc)
                     break;
