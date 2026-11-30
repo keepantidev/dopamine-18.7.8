@@ -4,6 +4,11 @@ name: "AVETest build"
 # no exploit frameworks - xcodegen + xcodebuild only, ~2-3 min.
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "avetest/**"
+      - ".github/workflows/avetest.yml"
 
 jobs:
   build:
