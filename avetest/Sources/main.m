@@ -2608,9 +2608,7 @@ static void iointerest_leak_probe(void)
                      CFBooleanGetValue((CFBooleanRef)cur) ? "true" : "false/nil"
                    : "nil");
         if (cur) CFRelease(cur);
-        kern_return_t sr = IORegistryEntrySetCFProperty(root,
-            CFSTR("IOConsoleLocked"), kCFBooleanTrue);
-        printf("[i] ioint: set IOConsoleLocked kr=0x%x\n", sr);
+        // IORegistryEntrySetCFProperty is macOS-only - skip the poke.
         IOObjectRelease(root);
     }
 
