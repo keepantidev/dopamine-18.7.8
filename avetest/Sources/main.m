@@ -135,9 +135,41 @@ static void oursword_open_log(void)
     [[NSFileManager defaultManager] createDirectoryAtPath:docs
                               withIntermediateDirectories:YES attributes:nil error:nil];
     NSString *path = [docs stringByAppendingPathComponent:@"oursword_log.txt"];
+
+    // snapshot tail of previous run BEFORE appending, so a kernel panic
+    // can't lose the "where it died" line even if this run also panics
+    char prev_tail[16384] = {0};
+    FILE *pf = fopen(path.fileSystemRepresentation, "r");
+    if (pf) {
+        fseek(pf, 0, SEEK_END);
+        long sz = ftell(pf);
+        long off = sz > (long)sizeof(prev_tail) - 1 ? sz - (sizeof(prev_tail) - 1) : 0;
+        fseek(pf, off, SEEK_SET);
+        size_t n = fread(prev_tail, 1, sizeof(prev_tail) - 1, pf);
+        prev_tail[n] = 0;
+        fclose(pf);
+    }
+
     g_oursword_log = fopen(path.fileSystemRepresentation, "a");
     if (g_oursword_log) setvbuf(g_oursword_log, NULL, _IONBF, 0);
     printf("[i] log file: %s (fp=%p)\n", path.fileSystemRepresentation, g_oursword_log);
+
+    if (prev_tail[0]) {
+        // last non-empty line of previous run
+        char *last = NULL;
+        for (char *p = prev_tail; *p; p++)
+            if (*p == '\n') { char *s = p + 1; if (*s) last = s; }
+        if (last) {
+            char *e = strchr(last, '\n');
+            if (e) *e = 0;
+            size_t len = strlen(last);
+            if (len > 500) { memmove(last, last + len - 500, 501); }
+            printf("[i] PREV-RUN last line: %s\n", last);
+        }
+        // did previous run finish the sweep?
+        if (!strstr(prev_tail, "SWEEP COMPLETE") && !strstr(prev_tail, "slim sweep finished"))
+            printf("[i] PREV-RUN ended WITHOUT sweep-done marker (panic/crash likely)\n");
+    }
 }
 
 static sigjmp_buf g_oursword_jb;
