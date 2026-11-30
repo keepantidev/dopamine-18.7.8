@@ -46,4 +46,4 @@ targets:
         CODE_SIGN_IDENTITY: "-"
         MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "1"
-        OTHER_LDFLAGS: "-framework IOKit -framework IOSurface -framework CoreML"
+        OTHER_LDFLAGS: "-framework IOKit -framework IOSurface -framework CoreML -framework Metal -framework Security"
