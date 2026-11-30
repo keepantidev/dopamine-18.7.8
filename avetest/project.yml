@@ -32,7 +32,7 @@ targets:
           UISceneConfigurations:
             UIWindowSceneSessionRoleApplication:
               - UISceneConfigurationName: Default Configuration
-                UISceneDelegateClassName: AVETest.SceneDelegate
+                UISceneDelegateClassName: SceneDelegate
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.devin.avetest
