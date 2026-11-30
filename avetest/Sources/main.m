@@ -2688,18 +2688,23 @@ static void ioprop_scan_cf(CFTypeRef v, const char *path, int depth)
     if (t == CFDictionaryGetTypeID()) {
         CFDictionaryRef dd = (CFDictionaryRef)v;
         CFIndex n = CFDictionaryGetCount(dd);
-        for (CFIndex i = 0; i < n && i < 64; i++) {
-            const void *k = NULL; const void *val = NULL;
-            CFDictionaryGetValueAtIndex(dd, i, &k, &val);
+        if (n > 256) n = 256; /* scan cap; arrays sized to real count below */
+        CFIndex total = CFDictionaryGetCount(dd);
+        const void **ks = calloc(total, sizeof(void *));
+        const void **vs = calloc(total, sizeof(void *));
+        CFDictionaryGetKeysAndValues(dd, ks, vs);
+        for (CFIndex i = 0; i < n; i++) {
             char nk[128];
-            if (CFGetTypeID(k) == CFStringGetTypeID())
-                snprintf(nk, sizeof(nk), "%s.%s", path,
-                         CFStringGetCStringPtr((CFStringRef)k,
-                                               kCFStringEncodingUTF8) ?: "?");
-            else
+            if (ks[i] && CFGetTypeID(ks[i]) == CFStringGetTypeID()) {
+                const char *kn = CFStringGetCStringPtr((CFStringRef)ks[i],
+                                                     kCFStringEncodingUTF8);
+                snprintf(nk, sizeof(nk), "%s.%s", path, kn ? kn : "?");
+            } else {
                 snprintf(nk, sizeof(nk), "%s.key%ld", path, (long)i);
-            ioprop_scan_cf((CFTypeRef)val, nk, depth + 1);
+            }
+            ioprop_scan_cf((CFTypeRef)vs[i], nk, depth + 1);
         }
+        free(ks); free(vs);
         return;
     }
     if (t == CFArrayGetTypeID()) {
