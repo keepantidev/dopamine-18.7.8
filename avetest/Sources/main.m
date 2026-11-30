@@ -3456,41 +3456,49 @@ static void ane_coreml_probe(void)
     MLModel *model = nil;
     NSError *err = nil;
 
-    // Preferred path: raw neuralNetwork spec compiled ON-DEVICE by iOS 18's
+    // Preferred path: the author's own precompiled espresso .mlmodelc
+    // (same bundle the PoC ships). iOS 18 loads espresso-format models
+    // fine; this is the exact artifact that produced the panic upstream.
+    NSURL *model_url = [b URLForResource:@"XVRC27_254in_1out_addchain" withExtension:@"mlmodelc"];
+    if (model_url) {
+        printf("[i] ane: bundled mlmodelc url=%s\n", model_url.path.UTF8String);
+        MLModelConfiguration *cfgA = [MLModelConfiguration new];
+        cfgA.computeUnits = MLComputeUnitsAll;
+        model = [MLModel modelWithContentsOfURL:model_url configuration:cfgA error:&err];
+        if (model) printf("[i] ane: bundled mlmodelc loaded\n");
+        else printf("[i] ane: bundled mlmodelc load failed: %s\n",
+                    err.description.UTF8String);
+    }
+
+    // Second path: raw neuralNetwork spec compiled ON-DEVICE by iOS 18's
     // own CoreML compiler (the spec ships as .bin so Xcode doesn't eat it).
-    // The Xcode-built .mlmodelc loads but fails at predict time on iOS 18.
-    NSURL *raw = [b URLForResource:@"xvrc27_addchain" withExtension:@"bin"];
-    if (raw) {
-        NSString *tmpdir = [NSTemporaryDirectory() stringByAppendingPathComponent:@"xvrc27"];
-        [[NSFileManager defaultManager] createDirectoryAtPath:tmpdir
-                                  withIntermediateDirectories:YES attributes:nil error:nil];
-        NSURL *spec = [NSURL fileURLWithPath:
-                       [tmpdir stringByAppendingPathComponent:@"XVRC27.mlmodel"]];
-        if ([[NSFileManager defaultManager] copyItemAtURL:raw toURL:spec error:nil] ||
-            [[NSFileManager defaultManager] fileExistsAtPath:spec.path]) {
-            NSURL *compiled = [MLModel compileModelAtURL:spec error:&err];
-            printf("[i] ane: on-device compile -> %s err=%s\n",
-                   compiled.path.UTF8String, err ? err.description.UTF8String : "<nil>");
-            if (compiled) {
-                MLModelConfiguration *cfg0 = [MLModelConfiguration new];
-                cfg0.computeUnits = MLComputeUnitsAll;
-                model = [MLModel modelWithContentsOfURL:compiled configuration:cfg0 error:&err];
+    if (!model) {
+        NSURL *raw = [b URLForResource:@"xvrc27_addchain" withExtension:@"bin"];
+        if (raw) {
+            NSString *tmpdir = [NSTemporaryDirectory() stringByAppendingPathComponent:@"xvrc27"];
+            [[NSFileManager defaultManager] createDirectoryAtPath:tmpdir
+                                      withIntermediateDirectories:YES attributes:nil error:nil];
+            NSURL *spec = [NSURL fileURLWithPath:
+                           [tmpdir stringByAppendingPathComponent:@"XVRC27.mlmodel"]];
+            if ([[NSFileManager defaultManager] copyItemAtURL:raw toURL:spec error:nil] ||
+                [[NSFileManager defaultManager] fileExistsAtPath:spec.path]) {
+                err = nil;
+                NSURL *compiled = [MLModel compileModelAtURL:spec error:&err];
+                printf("[i] ane: on-device compile -> %s err=%s\n",
+                       compiled.path.UTF8String, err ? err.description.UTF8String : "<nil>");
+                if (compiled) {
+                    MLModelConfiguration *cfg0 = [MLModelConfiguration new];
+                    cfg0.computeUnits = MLComputeUnitsAll;
+                    model = [MLModel modelWithContentsOfURL:compiled configuration:cfg0 error:&err];
+                }
             }
         }
     }
 
-    // Fallback: Xcode-compiled .mlmodelc shipped in the bundle.
-    if (!model) {
-        NSURL *model_url = [b URLForResource:@"XVRC27_254in_1out_addchain" withExtension:@"mlmodelc"];
-        if (!model_url) {
-            printf("[i] ane: no model assets under %s\n", b.resourcePath.UTF8String);
-            sum_line("ane: no model assets");
-            return;
-        }
-        printf("[i] ane: model url=%s\n", model_url.path.UTF8String);
-        MLModelConfiguration *cfg = [MLModelConfiguration new];
-        cfg.computeUnits = MLComputeUnitsAll;
-        model = [MLModel modelWithContentsOfURL:model_url configuration:cfg error:&err];
+    if (!model_url && !model) {
+        printf("[i] ane: no model assets under %s\n", b.resourcePath.UTF8String);
+        sum_line("ane: no model assets");
+        return;
     }
     if (!model) {
         printf("[i] ane: MLModel load failed: %s\n", err.description.UTF8String);

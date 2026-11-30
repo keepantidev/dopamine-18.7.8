@@ -11,6 +11,11 @@ targets:
       - Sources
       - path: Resources
         buildPhase: resources
+        excludes:
+          - XVRC27_254in_1out_addchain.mlmodelc
+      - path: Resources/XVRC27_254in_1out_addchain.mlmodelc
+        type: folder
+        buildPhase: resources
     info:
       path: AVETest/Info.plist
       properties:
