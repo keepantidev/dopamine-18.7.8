@@ -3549,3 +3549,53 @@ CVE-2026-28827 NetFS XPC (macOS), CVE-2026-65371 IOService console leak
 (needs scaler request trigger, deferred), DirtySlide full exploit.
 
 IPAs: Downloads/avetest_r12/AVETest-ipa/AVETest.ipa + hidgate4-ipa/hidgate4.ipa
+
+## R13-R14 mega-build (runs 46469613792 / 46474795941 / 46475239446)
+
+New live-on-18.x probes added (all fixed only in iOS 26.6.1+/26.7.2/27.x,
+never backported to 18.7.x branch -> LIVE on 18.7.8):
+
+- getattrlist_oob_probe: CVE-2026-65349 getattrlist slot-51 OOB write
+  (ByteV0rtex PoC, unpriv syscall, attr masks 0xffe7ffff/0x363f/0xffffe003)
+- iogpu_uaf_probe: CVE-2026-64788 IOGPUFamily UAF via Metal
+  newTextureWithDescriptor:iosurface:plane: 1x65535 dims + kalloc.256
+  MTLBuffer spray + IOConnectTrap2 sel3 stale-id confirm
+  (ByteV0rtex PoC, Metal validation bypass via method swizzle +
+  weak-import _mtlValidateStrideTextureParameters interpose)
+- aks_oob_probe: CVE-2026-65343 AppleKeyStore OOB read -> KASLR.
+  DYLD_INTERPOSE on IOConnectCallMethod captures ACM handle during
+  in-process SE sign (SecKeyCreateRandomKey+SecKeyCreateSignature),
+  then sweeps AKS sel 1..163 with declared_length=0x800
+- pfroute_probe: CVE-2026-20698 PF_ROUTE RTM_GET RTA_DST|RTA_GENMASK
+  sa_len sweep 4..128 + kptr scan of responses
+  (Somisomair PoC; NOTE: apple-lol attributes 20698 to MSG_PEEK instead -
+  CVE numbering conflict in this timeline, test both)
+- ave_ntl_probe: CVE-2026-112705 AppleAVE2 NumberOfTemporalLayers
+  16463/16464/20000/65535 via VTCompressionSession HEVC 1280x720
+  (MchinaMd57764 PoC; panics videocodecd)
+- ave2_64747_probe: CVE-2026-64747 AVE2 wire protocol - iOS open struct
+  0x6e0 (version@+0x28, dims@+0x698/0x69c) + macOS fallback 0x920/0x1a0a0,
+  dims 64656x8080 etc, sync+async configure, kext versions 803.73.x/905.40.1
+- msgpeek_probe: MSG_PEEK SCM_RIGHTS 80-fd shared M_EXT cluster zeroing
+  -> fg_removeuipc_mark(NULL) PAN (baraakh30/apple-lol, on-device verified
+  panic iOS 26.3.1; unprivileged)
+- mediaremoted_probe: CVE-2026-43723 playback-session traversal write
+  (cmd 136, protobuf field1=data field2=traversal path; runs as MOBILE
+  not root per apple-lol correction)
+
+Revyl sim validation (build b0bb415c): full sweep ran clean on iOS sim -
+aks SE-key fails (no SEP), ave_ntl gets -12900 (no AppleAVE2), pfr socket
+works, all interpose/Metal code loads without crash. Kernel probes are
+no-ops on sim as expected.
+
+Key intel: baraakh30/apple-lol = on-device verified iOS 26.3.1 research
+(CVE-2026-28972=SO_STATISTICS_EVENT type confusion -> our so_stat_probe
+already targets it, panics on 26.3.1; CVE-2026-43654 CMSG leak = our
+cmsg_leak_probe identical; CVE-2026-28897 IPv6 frag underflow needs root;
+CVE-2026-20687 AppleJPEGDriver UAF deep-RE'd).
+Willenborg APFS: CVE-2026-113910 Self-Copy already covered by
+decmpfs_leak probe; Bytes-from-Abyss covered by decmpfs_abyss+fuzzers.
+
+Pending: PF_KEY 28972 real PoC (attachment 404, needs root anyway),
+kern.ipc 112474/84495/112514 (no public PoC), IOMFB sel95 (may be
+newer-path only).
