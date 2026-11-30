@@ -3696,6 +3696,26 @@ static void ane_coreml_probe(void)
 }
 @end
 
+@interface SceneDelegate : UIResponder <UIWindowSceneDelegate>
+@property (strong, nonatomic) UIWindow *window;
+@end
+
+@implementation SceneDelegate
+- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)connectionOptions
+{
+    UIWindowScene *windowScene = (UIWindowScene *)scene;
+    self.window = [[UIWindow alloc] initWithWindowScene:windowScene];
+    self.window.rootViewController = [RootVC new];
+    [self.window makeKeyAndVisible];
+    oursword_open_log();
+    printf("[i] AVETest: shell up, auto-starting slim sweep in 2s\n");
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC),
+                   dispatch_get_main_queue(), ^{
+        [(RootVC *)self.window.rootViewController runIPv6];
+    });
+}
+@end
+
 @interface AppDelegate : UIResponder <UIApplicationDelegate>
 @property(nonatomic, strong) UIWindow *window;
 @end
@@ -3703,15 +3723,6 @@ static void ane_coreml_probe(void)
 @implementation AppDelegate
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions
 {
-    oursword_open_log();
-    self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
-    self.window.rootViewController = [RootVC new];
-    [self.window makeKeyAndVisible];
-    printf("[i] AVETest: shell up, auto-starting slim sweep in 2s\n");
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC),
-                   dispatch_get_main_queue(), ^{
-        [(RootVC *)self.window.rootViewController runIPv6];
-    });
     return YES;
 }
 @end

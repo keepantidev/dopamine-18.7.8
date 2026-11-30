@@ -1,0 +1,23 @@
+project:
+    id: 79011244-77fc-427e-a1e9-3a81b8cc987c
+session:
+    idle_timeout_seconds: 1800
+build:
+    framework: ios
+    profiles:
+        preview:
+            ios:
+                app_id: "8edc87b2-ee9c-4107-b093-3a6f1cf99ffb"
+                build_commands:
+                    - command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+                    - xcodegen generate && xcodebuild -project 'AVETest.xcodeproj' -scheme 'AVETest' -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' ARCHS=arm64 -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+                output_path: build/Build/Products/Debug-iphonesimulator/*.app
+pr_review:
+    enabled: true
+    build:
+        kind: revyl
+        profile: preview
+    proof_of_changes:
+        enabled: true
+        harness:
+            kind: revyl
