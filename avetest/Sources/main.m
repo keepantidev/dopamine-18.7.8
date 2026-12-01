@@ -3490,13 +3490,48 @@ static void ane_coreml_probe(void)
     MLModel *model = nil;
     NSError *err = nil;
 
-    // Preferred path: the author's own precompiled espresso .mlmodelc
+    // Primary path: raw neuralNetwork spec compiled ON-DEVICE by iOS 18's
+    // own CoreML compiler (the spec ships as .bin so Xcode doesn't eat it).
+    // The bundled .mlmodelc was produced by a newer coremlc and loads but
+    // fails prediction on iOS 18, so prefer the device-native compile.
+    NSURL *raw = [b URLForResource:@"xvrc27_addchain" withExtension:@"bin"];
+    if (raw) {
+        NSString *tmpdir = [NSTemporaryDirectory() stringByAppendingPathComponent:@"xvrc27"];
+        [[NSFileManager defaultManager] createDirectoryAtPath:tmpdir
+                                  withIntermediateDirectories:YES attributes:nil error:nil];
+        NSURL *spec = [NSURL fileURLWithPath:
+                       [tmpdir stringByAppendingPathComponent:@"XVRC27.mlmodel"]];
+        if ([[NSFileManager defaultManager] copyItemAtURL:raw toURL:spec error:nil] ||
+            [[NSFileManager defaultManager] fileExistsAtPath:spec.path]) {
+            err = nil;
+            printf("[i] ane: step=compile-begin spec=%s\n", spec.path.UTF8String);
+            NSURL *compiled = [MLModel compileModelAtURL:spec error:&err];
+            printf("[i] ane: step=compile-done compiled=%s err=%s\n",
+                   compiled ? compiled.path.UTF8String : "<nil>",
+                   err ? err.description.UTF8String : "<nil>");
+            printf("[i] ane: on-device compile -> %s err=%s\n",
+                   compiled ? compiled.path.UTF8String : "<nil>",
+                   err ? err.description.UTF8String : "<nil>");
+            if (compiled) {
+                printf("[i] ane: step=model-load-begin\n");
+                MLModelConfiguration *cfg0 = [MLModelConfiguration new];
+                cfg0.computeUnits = MLComputeUnitsAll;
+                model = [MLModel modelWithContentsOfURL:compiled configuration:cfg0 error:&err];
+                printf("[i] ane: step=model-load-done model=%p err=%s\n", model,
+                       err ? err.description.UTF8String : "<nil>");
+            }
+        } else {
+            printf("[i] ane: step=spec-copy-failed\n");
+        }
+    }
+
+    // Fallback path: the author's own precompiled espresso .mlmodelc
     // (same bundle the PoC ships). iOS 18 loads espresso-format models
     // fine; this is the exact artifact that produced the panic upstream.
     NSURL *model_url = [b URLForResource:@"XVRC27_254in_1out_addchain" withExtension:@"mlmodelc"];
     printf("[i] ane: step=mlmodelc-lookup url=%s\n",
            model_url ? model_url.path.UTF8String : "<nil>");
-    if (model_url) {
+    if (!model && model_url) {
         printf("[i] ane: step=mlmodelc-load-begin\n");
         MLModelConfiguration *cfgA = [MLModelConfiguration new];
         cfgA.computeUnits = MLComputeUnitsAll;
@@ -3506,41 +3541,6 @@ static void ane_coreml_probe(void)
         if (model) printf("[i] ane: bundled mlmodelc loaded\n");
         else printf("[i] ane: bundled mlmodelc load failed: %s\n",
                     err.description.UTF8String);
-    }
-
-    // Second path: raw neuralNetwork spec compiled ON-DEVICE by iOS 18's
-    // own CoreML compiler (the spec ships as .bin so Xcode doesn't eat it).
-    if (!model) {
-        NSURL *raw = [b URLForResource:@"xvrc27_addchain" withExtension:@"bin"];
-        if (raw) {
-            NSString *tmpdir = [NSTemporaryDirectory() stringByAppendingPathComponent:@"xvrc27"];
-            [[NSFileManager defaultManager] createDirectoryAtPath:tmpdir
-                                      withIntermediateDirectories:YES attributes:nil error:nil];
-            NSURL *spec = [NSURL fileURLWithPath:
-                           [tmpdir stringByAppendingPathComponent:@"XVRC27.mlmodel"]];
-            if ([[NSFileManager defaultManager] copyItemAtURL:raw toURL:spec error:nil] ||
-                [[NSFileManager defaultManager] fileExistsAtPath:spec.path]) {
-                err = nil;
-                printf("[i] ane: step=compile-begin spec=%s\n", spec.path.UTF8String);
-                NSURL *compiled = [MLModel compileModelAtURL:spec error:&err];
-                printf("[i] ane: step=compile-done compiled=%s err=%s\n",
-                       compiled ? compiled.path.UTF8String : "<nil>",
-                       err ? err.description.UTF8String : "<nil>");
-                printf("[i] ane: on-device compile -> %s err=%s\n",
-                       compiled ? compiled.path.UTF8String : "<nil>",
-                       err ? err.description.UTF8String : "<nil>");
-                if (compiled) {
-                    printf("[i] ane: step=model-load-begin\n");
-                    MLModelConfiguration *cfg0 = [MLModelConfiguration new];
-                    cfg0.computeUnits = MLComputeUnitsAll;
-                    model = [MLModel modelWithContentsOfURL:compiled configuration:cfg0 error:&err];
-                    printf("[i] ane: step=model-load-done model=%p err=%s\n", model,
-                           err ? err.description.UTF8String : "<nil>");
-                }
-            } else {
-                printf("[i] ane: step=spec-copy-failed\n");
-            }
-        }
     }
 
     if (!model_url && !model) {
