@@ -26,6 +26,7 @@
 #include <setjmp.h>
 #include <stdarg.h>
 #include <dlfcn.h>
+#include <objc/message.h>
 #include <aio.h>
 #include <mach/mach_error.h>
 #import <VideoToolbox/VideoToolbox.h>
