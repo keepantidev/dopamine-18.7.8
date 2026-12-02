@@ -22,7 +22,6 @@
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/xattr.h>
-#include <libproc.h>
 #include <sys/mount.h>
 #include <setjmp.h>
 #include <stdarg.h>
