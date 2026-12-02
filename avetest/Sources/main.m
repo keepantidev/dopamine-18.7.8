@@ -6340,6 +6340,131 @@ static void posix_spawn_probe(void)
     sum_line("spawn: matrix done - kernel alive");
 }
 
+// ===== IPv6 multicast / setmoptions fuzz =====
+// 18.7.10 diff touched _ip6_setmoptions + _inp_join_group + _ip6_do_fragmentation.
+// All reachable via setsockopt on a plain IPv6 socket - no root needed.
+static void ip6mcast_probe(void)
+{
+    printf("[ip6mc] ipv6 multicast/options fuzz start\n");
+    sum_line("ip6mc: ip6 setmoptions/join-group fuzz start");
+
+    int anomalies = 0;
+    int fd = socket(AF_INET6, SOCK_DGRAM, 0);
+    if (fd < 0) { printf("[ip6mc] socket6 failed\n"); return; }
+
+    // join/leave group with mutated group_addrs and ifindices
+    struct in6_addr groups[] = {
+        { .s6_addr = {0xff,0x02,0,0,0,0,0,0,0,0,0,0,0,0,0,1} }, // ff02::1 all-nodes
+        { .s6_addr = {0xff,0x02,0,0,0,0,0,0,0,0,0,0,0,0,0,2} }, // ff02::2 routers
+        { .s6_addr = {0xff,0x05,0,0,0,0,0,0,0,0,0,0,0,0,0,1} },
+        { .s6_addr = {0xff,0x0e,0,0,0,0,0,0,0,0,0,0,0,0,0,1} }, // site-scope
+        { .s6_addr = {0xff,0x0f,0,0,0,0,0,0,0,0,0,0,0,0,0,1} }, // global
+        { .s6_addr = {0xff,0x02,0,0,0,0,0,0,0,0,0,0,0,0,0,fb} }, // mDNS
+    };
+    uint32_t ifs[] = { 0, 1, 2, 0x7fffffff, 0xffffffff, 0x80000000 };
+    for (unsigned g = 0; g < sizeof(groups)/sizeof(groups[0]); g++) {
+        for (unsigned i = 0; i < sizeof(ifs)/sizeof(ifs[0]); i++) {
+            struct ipv6_mreq mreq;
+            memset(&mreq, 0, sizeof(mreq));
+            mreq.ipv6mr_multiaddr = groups[g];
+            mreq.ipv6mr_interface = ifs[i];
+            errno = 0;
+            int r = setsockopt(fd, IPPROTO_IPV6, IPV6_JOIN_GROUP,
+                               &mreq, sizeof(mreq));
+            if (r == 0 || errno != EADDRNOTAVAIL)
+                printf("[ip6mc] join g=%u if=%u -> r=%d errno=%d%s\n",
+                       g, ifs[i], r, errno, r == 0 ? " <<<accepted" : "");
+            if (r == 0) anomalies++;
+            r = setsockopt(fd, IPPROTO_IPV6, IPV6_LEAVE_GROUP,
+                           &mreq, sizeof(mreq));
+        }
+    }
+    printf("[ip6mc] join/leave done anomalies=%d\n", anomalies);
+
+    // source-filter joins (MCAST_JOIN_SOURCE_GROUP) on same socket family
+    struct group_source_req gsr;
+    memset(&gsr, 0, sizeof(gsr));
+    gsr.gsr_interface = 0;
+    struct sockaddr_in6 *g6 = (struct sockaddr_in6 *)&gsr.gsr_group;
+    g6->sin6_family = AF_INET6;
+    g6->sin6_addr = groups[0];
+    struct sockaddr_in6 *s6 = (struct sockaddr_in6 *)&gsr.gsr_source;
+    s6->sin6_family = AF_INET6;
+    memset(&s6->sin6_addr, 0, 16);
+    s6->sin6_addr.s6_addr[15] = 1;
+    for (unsigned i = 0; i < 2; i++) {
+        int opts[] = { MCAST_JOIN_SOURCE_GROUP, MCAST_LEAVE_SOURCE_GROUP };
+        errno = 0;
+        int r = setsockopt(fd, IPPROTO_IPV6, opts[i], &gsr, sizeof(gsr));
+        if (r == 0 || errno != EINVAL)
+            printf("[ip6mc] srcfilter opt=%d -> r=%d errno=%d%s\n",
+                   opts[i], r, errno, r == 0 ? " <<<accepted" : "");
+    }
+    close(fd);
+
+    // hoplimit / pktinfo / multicast-if sweeps
+    fd = socket(AF_INET6, SOCK_DGRAM, 0);
+    int32_t vals[] = { -1, 0, 1, 255, 256, 0x7fffffff, (int32_t)0x80000000 };
+    for (unsigned i = 0; i < sizeof(vals)/sizeof(vals[0]); i++) {
+        errno = 0;
+        int r = setsockopt(fd, IPPROTO_IPV6, IPV6_MULTICAST_HOPS,
+                           &vals[i], sizeof(vals[i]));
+        if (r == 0 || errno != EINVAL)
+            printf("[ip6mc] hops=%d -> r=%d errno=%d\n", vals[i], r, errno);
+        errno = 0;
+        r = setsockopt(fd, IPPROTO_IPV6, IPV6_MULTICAST_IF,
+                       &vals[i], sizeof(vals[i]));
+        if (r == 0 || errno != EINVAL)
+            printf("[ip6mc] mcast_if=%d -> r=%d errno=%d%s\n",
+                   vals[i], r, errno, r == 0 ? " <<<" : "");
+    }
+    close(fd);
+    printf("[ip6mc] done\n");
+    sum_line("ip6mc: done - kernel alive");
+}
+
+// ===== exception ports edge cases =====
+// 18.7.10 diff touched _exception_deliver + _set_exception_ports_validation.
+// task_set_exception_ports with mask/flavor/port combos + a real fault.
+static void excport_probe(void)
+{
+    printf("[excpt] exception-ports edge probe start\n");
+    sum_line("excpt: exception_deliver probe start");
+    mach_port_t task = mach_task_self();
+
+    mach_port_t ports[4] = { MACH_PORT_NULL, MACH_PORT_NULL,
+                             MACH_PORT_NULL, MACH_PORT_NULL };
+    mach_msg_type_number_t pc = 4;
+    kern_return_t kr = mach_port_allocate(task, MACH_PORT_RIGHT_RECEIVE, &ports[0]);
+    if (kr == KERN_SUCCESS) {
+        mach_port_insert_right(task, ports[0], ports[0], MACH_MSG_TYPE_MAKE_SEND);
+        ports[1] = ports[0]; // dead-name style dup
+        ports[2] = 0xdeadc0de; // bogus name
+        ports[3] = ports[0];
+    }
+    // valid exception port set: EXC_MASK_ALL, flavors 1..3
+    for (int fl = 1; fl <= 3; fl++) {
+        kr = task_set_exception_ports(task, EXC_MASK_ALL, ports[0], fl,
+                                      MACH_EXCEPTION_CODES);
+        printf("[excpt] set_exc fl=%d -> kr=0x%x\n", fl, kr);
+    }
+    // invalid flavor / huge mask / NULL port
+    kr = task_set_exception_ports(task, EXC_MASK_ALL, MACH_PORT_NULL, 0,
+                                  MACH_EXCEPTION_CODES);
+    printf("[excpt] set_exc nullport -> kr=0x%x\n", kr);
+    kr = task_set_exception_ports(task, 0xffffffff, ports[0], 99,
+                                  MACH_EXCEPTION_CODES);
+    printf("[excpt] set_exc mask=ff fl=99 -> kr=0x%x\n", kr);
+    kr = task_set_exception_ports(task, 0, ports[0], 1, 0);
+    printf("[excpt] set_exc mask=0 -> kr=0x%x\n", kr);
+
+    // restore default (do NOT trigger a fault here - would kill the sweep)
+    task_set_exception_ports(task, EXC_MASK_ALL, MACH_PORT_NULL, 0,
+                             MACH_EXCEPTION_CODES);
+    printf("[excpt] done\n");
+    sum_line("excpt: done - kernel alive");
+}
+
 // ===== pmap pt_desc refcount overflow -> dangling L3 PTE (physical UAF) =====
 // Port of Indegosblade/pmap-tte-remove poc_v13_rw_proof.c (Kevin Estrada).
 // uint16 pt_desc refcount wraps at 65537 MAP_SHARED maps of one page; one
@@ -6611,6 +6736,8 @@ static void pmap_refcount_probe(void)
         SWEEP_PHASE(machvm_edge_probe); // mach_make_memory_entry_internal 18.7.10 patch target (43724-class)
         SWEEP_PHASE(resolver_sig_probe); // SO_RESOLVER_SIGNATURE len sweep (sosetoptlock/NECP 18.7.9)
         SWEEP_PHASE(posix_spawn_probe);  // posix_spawn attr matrix (18.7.10 patch)
+        SWEEP_PHASE(ip6mcast_probe);     // ip6_setmoptions/inp_join_group fuzz (18.7.10)
+        SWEEP_PHASE(excport_probe);      // exception_deliver/set_exception_ports (18.7.10)
         SWEEP_PHASE(pmap_refcount_probe); // pt_desc uint16 overflow -> dangling L3 PTE kernel R/W (A13-A19 confirmed, A12?) - may panic
         SWEEP_PHASE(ipopt_uaf_probe);    // 43822 ip_input IP_OPTIONS UAF fuzz - may panic
         SWEEP_PHASE(ave2uc_probe);      // 64747 AppleAVE2 LRB 32-bit overflow - BEFORE necp
