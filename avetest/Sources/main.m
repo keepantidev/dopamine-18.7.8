@@ -28,6 +28,7 @@
 #include <dlfcn.h>
 #include <objc/message.h>
 #include <mach-o/loader.h>
+#include <stdatomic.h>
 #include <aio.h>
 #include <mach/mach_error.h>
 #import <VideoToolbox/VideoToolbox.h>
