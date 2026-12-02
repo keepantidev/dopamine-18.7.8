@@ -6353,21 +6353,23 @@ static void ip6mcast_probe(void)
     if (fd < 0) { printf("[ip6mc] socket6 failed\n"); return; }
 
     // join/leave group with mutated group_addrs and ifindices
-    struct in6_addr groups[] = {
-        { .s6_addr = {0xff,0x02,0,0,0,0,0,0,0,0,0,0,0,0,0,1} }, // ff02::1 all-nodes
-        { .s6_addr = {0xff,0x02,0,0,0,0,0,0,0,0,0,0,0,0,0,2} }, // ff02::2 routers
-        { .s6_addr = {0xff,0x05,0,0,0,0,0,0,0,0,0,0,0,0,0,1} },
-        { .s6_addr = {0xff,0x0e,0,0,0,0,0,0,0,0,0,0,0,0,0,1} }, // site-scope
-        { .s6_addr = {0xff,0x0f,0,0,0,0,0,0,0,0,0,0,0,0,0,1} }, // global
-        { .s6_addr = {0xff,0x02,0,0,0,0,0,0,0,0,0,0,0,0,0,fb} }, // mDNS
+    // raw ABI-compatible structs (iOS SDK lacks some BSD types)
+    static const uint8_t groups[6][16] = {
+        {0xff,0x02,0,0,0,0,0,0,0,0,0,0,0,0,0,0x01}, // ff02::1 all-nodes
+        {0xff,0x02,0,0,0,0,0,0,0,0,0,0,0,0,0,0x02}, // ff02::2 routers
+        {0xff,0x05,0,0,0,0,0,0,0,0,0,0,0,0,0,0x01},
+        {0xff,0x0e,0,0,0,0,0,0,0,0,0,0,0,0,0,0x01}, // site-scope
+        {0xff,0x0f,0,0,0,0,0,0,0,0,0,0,0,0,0,0x01}, // global
+        {0xff,0x02,0,0,0,0,0,0,0,0,0,0,0,0,0,0xfb}, // mDNS
     };
     uint32_t ifs[] = { 0, 1, 2, 0x7fffffff, 0xffffffff, 0x80000000 };
-    for (unsigned g = 0; g < sizeof(groups)/sizeof(groups[0]); g++) {
+    // kernel ipv6_mreq = { struct in6_addr(16B); unsigned int interface }
+    struct { uint8_t maddr[16]; uint32_t ifindex; } mreq;
+    for (unsigned g = 0; g < 6; g++) {
         for (unsigned i = 0; i < sizeof(ifs)/sizeof(ifs[0]); i++) {
-            struct ipv6_mreq mreq;
             memset(&mreq, 0, sizeof(mreq));
-            mreq.ipv6mr_multiaddr = groups[g];
-            mreq.ipv6mr_interface = ifs[i];
+            memcpy(mreq.maddr, groups[g], 16);
+            mreq.ifindex = ifs[i];
             errno = 0;
             int r = setsockopt(fd, IPPROTO_IPV6, IPV6_JOIN_GROUP,
                                &mreq, sizeof(mreq));
@@ -6382,20 +6384,20 @@ static void ip6mcast_probe(void)
     printf("[ip6mc] join/leave done anomalies=%d\n", anomalies);
 
     // source-filter joins (MCAST_JOIN_SOURCE_GROUP) on same socket family
-    struct group_source_req gsr;
-    memset(&gsr, 0, sizeof(gsr));
-    gsr.gsr_interface = 0;
-    struct sockaddr_in6 *g6 = (struct sockaddr_in6 *)&gsr.gsr_group;
-    g6->sin6_family = AF_INET6;
-    g6->sin6_addr = groups[0];
-    struct sockaddr_in6 *s6 = (struct sockaddr_in6 *)&gsr.gsr_source;
-    s6->sin6_family = AF_INET6;
-    memset(&s6->sin6_addr, 0, 16);
-    s6->sin6_addr.s6_addr[15] = 1;
+    // raw group_source_req = { u32 ifindex; sockaddr_storage group; source }
+    uint8_t gsr[4 + 128 + 128];
+    memset(gsr, 0, sizeof(gsr));
+    *(uint32_t *)gsr = 0;                       // gsr_interface
+    uint8_t *gg = gsr + 4;                      // gsr_group (sockaddr_storage)
+    gg[0] = sizeof(struct sockaddr_in6); gg[1] = AF_INET6;
+    memcpy(gg + 8, groups[0], 16);              // sin6_addr @ +8
+    uint8_t *gs = gsr + 4 + 128;                // gsr_source
+    gs[0] = sizeof(struct sockaddr_in6); gs[1] = AF_INET6;
+    gs[8 + 15] = 1;                             // source ::1 low byte
     for (unsigned i = 0; i < 2; i++) {
         int opts[] = { MCAST_JOIN_SOURCE_GROUP, MCAST_LEAVE_SOURCE_GROUP };
         errno = 0;
-        int r = setsockopt(fd, IPPROTO_IPV6, opts[i], &gsr, sizeof(gsr));
+        int r = setsockopt(fd, IPPROTO_IPV6, opts[i], gsr, sizeof(gsr));
         if (r == 0 || errno != EINVAL)
             printf("[ip6mc] srcfilter opt=%d -> r=%d errno=%d%s\n",
                    opts[i], r, errno, r == 0 ? " <<<accepted" : "");
@@ -6589,10 +6591,12 @@ static void pfkey_probe(void)
     printf("[pfkey] socket ok fd=%d - reachable!\n", fd);
     // minimal SADB_GETSPI-ish / SADB_DUMP probe: just send empty msg
     uint8_t msg[128]; memset(msg, 0, sizeof(msg));
-    struct sockaddr_pf pfa;
+    // sockaddr_pf not in iOS SDK; generic sockaddr with PF_KEY family is
+    // layout-compatible for the pf_msg path (sa_len/sa_family first).
+    struct sockaddr pfa;
     memset(&pfa, 0, sizeof(pfa));
-    pfa.pf_family = PF_KEY;
-    pfa.pf_len = sizeof(pfa);
+    pfa.sa_len = sizeof(pfa);
+    pfa.sa_family = PF_KEY;
     errno = 0;
     ssize_t s = sendto(fd, msg, sizeof(msg), 0,
                        (struct sockaddr *)&pfa, sizeof(pfa));
