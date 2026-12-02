@@ -2967,24 +2967,6 @@ static void uninit_leak_probe(void)
             uninit_scan(buf, (size_t)cnt * 4, tag);
         }
     }
-    // proc_info: PROC_INFO_CALL_PIDINFO x flavors on self pid
-    {
-        extern int proc_info(int callnum, int pid, uint64_t arg,
-                             void *buffer, int buffersize);
-#ifndef PROC_INFO_CALL_PIDINFO
-#define PROC_INFO_CALL_PIDINFO 2
-#endif
-        int pid = getpid();
-        for (int fl = 1; fl <= 40; fl++) {
-            memset(buf, 0xCC, sizeof(buf));
-            int n = proc_info(PROC_INFO_CALL_PIDINFO, pid, fl,
-                              buf, (int)sizeof(buf));
-            if (n > 0) {
-                snprintf(tag, sizeof(tag), "procinfo.fl%d", fl);
-                uninit_scan(buf, (size_t)n, tag);
-            }
-        }
-    }
     // sysctl sweep: kern.* numeric leaves often carry uninit padding
     {
         static const char *names[] = {
