@@ -3324,7 +3324,7 @@ static volatile unsigned long ipcf_ops;
 static void *ipcf_worker(void *arg)
 {
     long id = (long)arg;
-    mach_port_t p, q;
+    mach_port_t p;
     unsigned long local = 0;
     while (!ipcf_stop) {
         if (mach_port_allocate(mach_task_self(),
@@ -3333,15 +3333,12 @@ static void *ipcf_worker(void *arg)
             mach_port_insert_right(mach_task_self(), p, p,
                                    MACH_MSG_TYPE_MAKE_SEND);
             local++;
-            // extract + destroy mid-flight races freelist reuse
-            mach_port_extract_right(mach_task_self(), p, p,
-                                    MACH_MSG_TYPE_MOVE_SEND, &q, NULL);
-            local++;
+            // destroy receive while send refs float = freelist churn
             mach_port_mod_refs(mach_task_self(), p,
                                MACH_PORT_RIGHT_RECEIVE, -1);
-            if (q != MACH_PORT_NULL)
-                mach_port_mod_refs(mach_task_self(), q,
-                                   MACH_PORT_RIGHT_SEND, -1);
+            local++;
+            mach_port_mod_refs(mach_task_self(), p,
+                               MACH_PORT_RIGHT_SEND, -1);
             local++;
         }
         if ((local & 0x3FF) == 0) {
