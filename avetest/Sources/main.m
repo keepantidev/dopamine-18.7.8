@@ -27,6 +27,7 @@
 #include <stdarg.h>
 #include <dlfcn.h>
 #include <objc/message.h>
+#include <mach-o/loader.h>
 #include <aio.h>
 #include <mach/mach_error.h>
 #import <VideoToolbox/VideoToolbox.h>
@@ -3583,30 +3584,90 @@ static void ane_hwx_probe(void)
              ok, ph, err.localizedDescription);
     if (!ph) { log_line("[i] anehwx: baseline failed, skip fuzz\n"); return; }
 
-    // mutation sweep: try index-shaped u16/u32 fields across the file.
-    // symbolIndex candidates = nonzero u16/u32 in section payload areas.
+    // mutation sweep: parse mach-o load commands, target LC_SYMTAB and
+    // custom ANE cmd payloads (cmd=0x4) where symbolIndex lives.
     NSMutableData *work = [orig mutableCopy];
     uint8_t *b = work.mutableBytes;
     NSUInteger len = work.length;
     int tried = 0, loaded = 0;
-    // stride scan: mutate every u32 that looks like a small index field
-    for (NSUInteger off = 0x1000; off + 4 <= len && tried < 400;
-         off += 4) {
-        uint32_t v;
-        memcpy(&v, b + off, 4);
-        if (v == 0 || v > 0x10000) continue;   // plausible index/count
-        uint32_t orig_v = v;
-        // candidates: huge index, negative-as-u32, boundary values
-        static const uint32_t muts[] = { 0x7FFFFFFF, 0x80000000,
-                                         0xFFFFFFFE, 0x10000, 0xFFFF };
-        for (int m = 0; m < 5 && tried < 400; m++) {
-            memcpy(b + off, &muts[m], 4);
-            [work writeToFile:tmp atomically:YES];
-            @autoreleasepool {
-                NSURL *u2 = [NSURL fileURLWithPath:tmp];
-                id md2 = [ANEModel performSelector:@selector(modelAtURL:key:)
-                                       withObject:u2 withObject:@""];
-                if (!md2) continue;
+
+    // collect hot ranges: symtab + custom cmds
+    struct { NSUInteger off, size; } hot[64];
+    int nhot = 0;
+    {
+        struct mach_header_64 *mh = (void *)b;
+        uint8_t *lc = b + sizeof(*mh);
+        for (uint32_t i = 0; i < mh->ncmds && i < 64 && nhot < 60; i++) {
+            struct load_command *c = (void *)lc;
+            if (c->cmdsize < 8 || lc + c->cmdsize > b + len) break;
+            if (c->cmd == LC_SYMTAB) {
+                struct symtab_command *sc = (void *)lc;
+                hot[nhot].off = sc->symoff;
+                hot[nhot].size = sc->nsyms * 16;
+                nhot++;
+                hot[nhot].off = sc->stroff;
+                hot[nhot].size = sc->strsize;
+                nhot++;
+            } else if (c->cmd == 0x4 && c->cmdsize > 64) {
+                // custom ANE program command - payload after 8B header
+                hot[nhot].off = (lc - b) + 8;
+                hot[nhot].size = c->cmdsize - 8;
+                nhot++;
+            }
+            lc += c->cmdsize;
+        }
+    }
+    sum_line("anehwx: %d hot ranges", nhot);
+
+    static const uint32_t muts[] = { 0x7FFFFFFF, 0x80000000,
+                                     0xFFFFFFFE, 0x10000, 0xFFFF };
+    for (int r = 0; r < nhot && tried < 600; r++) {
+        for (NSUInteger off = hot[r].off;
+             off + 4 <= hot[r].off + hot[r].size && tried < 600;
+             off += 4) {
+            uint32_t v;
+            memcpy(&v, b + off, 4);
+            // only mutate plausible small index/count fields
+            if (v == 0 || v > 0x100000) continue;
+            uint32_t orig_v = v;
+            for (int m = 0; m < 5 && tried < 600; m++) {
+                memcpy(b + off, &muts[m], 4);
+                [work writeToFile:tmp atomically:YES];
+                @autoreleasepool {
+                    NSURL *u2 = [NSURL fileURLWithPath:tmp];
+                    id md2 = [ANEModel performSelector:@selector(modelAtURL:key:)
+                                           withObject:u2 withObject:@""];
+                    if (!md2) continue;
+                    NSMutableDictionary *o2 = [NSMutableDictionary dictionary];
+                    [o2 setValue:tmp forKey:@"kANEFIsInMemoryModelTypeKey"];
+                    NSError *e2 = nil;
+                    ((BOOL (*)(id,SEL,id,id,unsigned,NSError**))
+                     objc_msgSend)(anec,
+                         @selector(loadModel:options:qos:error:),
+                         md2, o2, 1, &e2);
+                    unsigned long long h2 =
+                        [[md2 valueForKey:@"programHandle"] unsignedLongLongValue];
+                    if (h2) loaded++;
+                    tried++;
+                }
+            }
+            memcpy(b + off, &orig_v, 4);
+        }
+    }
+    // fallback: generic u16 sweep over whole file tail
+    for (NSUInteger off = 0x4000; off + 2 <= len && tried < 900; off += 2) {
+        uint16_t v;
+        memcpy(&v, b + off, 2);
+        if (v == 0 || v > 0x4000) continue;
+        uint16_t ov = v;
+        uint16_t mv = 0xFFFF;
+        memcpy(b + off, &mv, 2);
+        [work writeToFile:tmp atomically:YES];
+        @autoreleasepool {
+            NSURL *u2 = [NSURL fileURLWithPath:tmp];
+            id md2 = [ANEModel performSelector:@selector(modelAtURL:key:)
+                               withObject:u2 withObject:@""];
+            if (md2) {
                 NSMutableDictionary *o2 = [NSMutableDictionary dictionary];
                 [o2 setValue:tmp forKey:@"kANEFIsInMemoryModelTypeKey"];
                 NSError *e2 = nil;
@@ -3614,13 +3675,10 @@ static void ane_hwx_probe(void)
                  objc_msgSend)(anec,
                      @selector(loadModel:options:qos:error:),
                      md2, o2, 1, &e2);
-                unsigned long long h2 =
-                    [[md2 valueForKey:@"programHandle"] unsignedLongLongValue];
-                if (h2) loaded++;
                 tried++;
             }
         }
-        memcpy(b + off, &orig_v, 4);
+        memcpy(b + off, &ov, 2);
     }
     sum_line("anehwx: fuzz done tried=%d loaded=%d - PANIC=hit", tried, loaded);
     log_line("[i] anehwx: done\n");
