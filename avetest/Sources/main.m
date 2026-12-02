@@ -3109,12 +3109,12 @@ static void *ipctab_reg(void *arg)
     while (!ipctab_stop) {
         for (int i = 0; i < IPCTAB_NPORTS; i++) {
             kern_return_t kr = mach_port_request_notification(
-                cx->ports[i], MACH_NOTIFY_DEAD_NAME, 0, cx->notify,
-                MACH_MSG_TYPE_MAKE_SEND_ONCE, &prev);
+                mach_task_self(), cx->ports[i], MACH_NOTIFY_DEAD_NAME, 0,
+                cx->notify, MACH_MSG_TYPE_MAKE_SEND_ONCE, &prev);
             if (kr == KERN_SUCCESS) ipctab_regs++;
             kr = mach_port_request_notification(
-                cx->ports[i], MACH_NOTIFY_SEND_POSSIBLE, 0, cx->notify,
-                MACH_MSG_TYPE_MAKE_SEND_ONCE, &prev);
+                mach_task_self(), cx->ports[i], MACH_NOTIFY_SEND_POSSIBLE, 0,
+                cx->notify, MACH_MSG_TYPE_MAKE_SEND_ONCE, &prev);
             if (kr == KERN_SUCCESS) ipctab_regs++;
         }
         sched_yield();
