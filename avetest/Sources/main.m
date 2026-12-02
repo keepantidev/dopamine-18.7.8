@@ -5252,7 +5252,7 @@ static void ave_alpha_probe(void)
         for (int i = 0; i < props[p].n; i++) {
             CFStringRef k = CFStringCreateWithCString(NULL,
                 props[p].key, kCFStringEncodingUTF8);
-            ps = VTSessionSetProperty(s, k,
+            OSStatus ps = VTSessionSetProperty(s, k,
                 (__bridge CFTypeRef)@(props[p].vals[i]));
             CFRelease(k);
             sum_line("avealpha: %s=%d st=%d%s", props[p].key,
