@@ -2977,7 +2977,7 @@ static void uninit_leak_probe(void)
         int pid = getpid();
         for (int fl = 1; fl <= 40; fl++) {
             memset(buf, 0xCC, sizeof(buf));
-            int n = proc_info(PROC_INFO_CALL_PIDINFO, pid, fl, 0,
+            int n = proc_info(PROC_INFO_CALL_PIDINFO, pid, fl,
                               buf, (int)sizeof(buf));
             if (n > 0) {
                 snprintf(tag, sizeof(tag), "procinfo.fl%d", fl);
