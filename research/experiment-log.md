@@ -3639,3 +3639,15 @@ Candidate vulnerable function ~0xfffffff008c87000-0x88900 (TEXT_EXEC off ~0x73c0
 Next: Unicorn-emulate this function with crafted x20/x22/x28/x13 inputs, log
 memory accesses past the table -> OOB proof. Needs BL stubs (0x8475b48 log fn,
 0x8497fc8 alloc fn, PAC autda sites will fault - hook/skip).
+
+## Unicorn emulation WORKING (partial)
+
+`kernelcache_diff/emu_ane.py` — maps all 4 ANE segments at real vmaddrs,
+ret-sled stubs every external kernel call (fetch-unmapped -> map page of `ret`),
+logs record ptr + field accesses.
+
+Result: emulation reaches the mapping-record consumer — computed
+`record = x28+0x72770 + procIdx*0xc08`, field +0x204 read path entered.
+Dies at indirect call through null (fake objects are zeroed) — expected;
+needs crafted x20/x26/x28 object graphs to go deeper. Pipeline proven:
+kernel code executes on PC, memory accesses observable, OOB detector armed.
