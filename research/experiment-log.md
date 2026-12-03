@@ -3699,3 +3699,17 @@ ANE kext firmware-command builder (TEXT_EXEC):
 - Primitive: kernel heap OOB write of 0x200 zero bytes at
   table+symbolIndex*512. Reachable via H11ANEIn sel2
   ProgramSendRequest inputBufferSymbolIndex[] (anereq_probe).
+
+## OOB write DEMO in Unicorn (emu_oob.py)
+
+Emulated site 0x8c64624-0x8c64638 directly: intercepted `bl memset`,
+performed it, measured dst = table + idx*0x200:
+- idx=3   -> rec3  IN-BOUNDS
+- idx=8   -> rec8  OOB (first past 8-rec table)
+- idx=0x40-> +0x8000 OOB
+- idx=0x1000 -> +0x200000 OOB
+- idx=0xffffffff -> dst=0x200601ffe00 wild kernel addr
+
+512-byte zero memset at attacker-influenced index*0x200. Primitive
+confirmed mechanically; reachability via SendRequest
+inputBufferSymbolIndex[] = anereq_probe sweep on device.
