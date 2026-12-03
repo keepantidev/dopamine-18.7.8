@@ -3622,3 +3622,20 @@ ANE CVE-2026-84494/112696 target: `processInputBufferMappingInfo` — symbolInde
 Unicorn 2.1.4 + capstone installed (pip). Emulation plan: map carved Mach-O segments at their vmaddrs, hook BL targets (stub returns), log memory accesses outside mapped input buffer = OOB proof. Hard part: kernel functions call IOKit helpers — need stub layer.
 
 Also confirmed dead-ends: Revyl cloud iOS = simulator (rejected real-device IPA), no free kernel emulation exists.
+
+## ANE symbolIndex site located (18.7.8 iPhone11,2)
+
+AppleH11ANEInterface TEXT_EXEC carved to `kernelcache_diff/ane_segs/TEXT_EXEC.bin`
+(vm 0xfffffff008c13460, fileoff 0x1c0f460, size 0xa7e8c). Segments extracted per
+LC_SEGMENT_64 to `ane_segs/{TEXT,TEXT_EXEC,DATA,DATA_CONST,LINKEDIT}.bin`.
+
+Candidate vulnerable function ~0xfffffff008c87000-0x88900 (TEXT_EXEC off ~0x73c00):
+- per-procedure table: base x28+0x72770, stride 0xc08 (`mov w9,#0xc08; umull/umaddl x?, w22, w9`)
+- field +0x204 accessed via `add x11, x10, #0x204` (off 0x740d8)
+- inner walk: `add x21, x20, x13, lsl #4` 16B records, type@+0xc, index@+4,
+  counts via `[rec+0xa00]`, reads `[x9]` — matches mapping-record consumption
+- NO bounds check visible vs totInputBuffers before index use (matches pre-fix shape)
+
+Next: Unicorn-emulate this function with crafted x20/x22/x28/x13 inputs, log
+memory accesses past the table -> OOB proof. Needs BL stubs (0x8475b48 log fn,
+0x8497fc8 alloc fn, PAC autda sites will fault - hook/skip).
