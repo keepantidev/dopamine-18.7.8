@@ -3685,3 +3685,17 @@ layout from the request-copyin path (externalMethod dispatcher).
   w3,w4,w5). Called via dispatch, no direct xref.
 - 18.7.10 ANE kext extracted (ane_18710.macho, TEXT_EXEC@0x8c14e60);
   mapping func moved to ~0x8c7f0e0+, diff pending.
+
+## CONFIRMED: unchecked symbolIndex OOB write, unpatched thru 18.7.10
+
+ANE kext firmware-command builder (TEXT_EXEC):
+- 18.7.8 @0xfffffff008c64624: `ldr w8,[idxptr]; add x0,table,x8,lsl#9;
+  mov w2,#0x200; bl memset` -> memset(table + symbolIndex*0x200, 0, 512)
+  NO bounds check on index (only ptr-range cmps above).
+- Second site @0x8c6467c: `umaddl x0, w8, #0x1010, x27` stride 0x1010,
+  loop count [x20+0x14], memset 0x200 each.
+- 18.7.10 @0xfffffff008c65fd0: byte-identical logic, STILL no index
+  check -> bug unpatched on entire 18.x branch (fix = 27.2 only).
+- Primitive: kernel heap OOB write of 0x200 zero bytes at
+  table+symbolIndex*512. Reachable via H11ANEIn sel2
+  ProgramSendRequest inputBufferSymbolIndex[] (anereq_probe).
