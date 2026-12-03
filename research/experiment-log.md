@@ -3651,3 +3651,19 @@ Result: emulation reaches the mapping-record consumer — computed
 Dies at indirect call through null (fake objects are zeroed) — expected;
 needs crafted x20/x26/x28 object graphs to go deeper. Pipeline proven:
 kernel code executes on PC, memory accesses observable, OOB detector armed.
+
+## Deeper ANE emulation (emu_map.py)
+
+Located real target: `processInputBufferMappingInfo` analog = func
+`0xfffffff008c70614` in AppleH11ANEInterface TEXT_EXEC (found via
+adrp+add xrefs to "inputBuffersMappingInfo[..].inputBufferSymbolIndex"
+debug strings at 0xfffffff0073b374d/0x73b37f8).
+
+emu_map.py: maps all segments, NOPs 7949 PAC/LSE insns, ret-sleds
+external calls with x0=0, fixup hook for alloc/lookup returns.
+Function executes and returns cleanly (w0=IOReturn) in ~236 insns —
+object graph too sparse, exits via early gates. Main worker loop calls
+in-segment 0x8c2fe28 / 0x8c3332c / 0x8c33ce0 with REQ+0x1830/0x1838
+mapping arrays. Reaching the unchecked symbolIndex use needs a faithful
+fake H11ANEIn/ANERequest object graph — next step is RE of struct
+layout from the request-copyin path (externalMethod dispatcher).
