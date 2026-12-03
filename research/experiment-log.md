@@ -3766,3 +3766,26 @@ obj to watch the field get populated from request data.
   (symbolIndex[k]=k, 0x80|k) to push counter to ~255, plus
   total_OutputBuffers sweep for loop count. Distinct indices are the
   key - repeated same index keeps counter low.
+
+## 18.7.10 verification (kc_18710.decompressed, fileset.json entry)
+
+- ANE kext @kc fo 0x382e60: TEXT_EXEC vm 0xfffffff008c14e60.
+  Correct carve: kc[0x1c10e60:+0xa7fd4] (fileoffs are kc-absolute).
+- SAME unchecked-index pattern present:
+  * 0x8c65fd0: memset(tbl + idx*0x200, 0, 0x200) - idx from spill cell,
+    only ptr-range cmps, no index bound check.
+  * 0x8c66450: umaddl idx*0x1010 into x27-table, memset 0x200 (with
+    -0x800 variant) inside count loop - same as 18.7.8.
+- Mapping func = 0x8c7db74..0x8c84xxx; counter field = obj+0x13f0,
+  increments at 0x8c80fa8/0x8c81054 with NO immediate cap visible.
+- Parse/log func 0x8c77f58 reads symbolIndex via LDRB (u8, 0-255)
+  and surfaceId arrays bounded by req+0x1c total_InputBuffers.
+- Total-buffer cap DOES exist: 0x8c796c0 `w11=out+in+mid; cmp #0x100;
+  b.lo` else error 0xe00002c2 (same code in 18.7.8) - caps total
+  buffers at 256, does NOT cap per-symbol index.
+- VERDICT: bug pattern byte-equivalent in 18.7.10 -> unfixed on all
+  18.x; consistent with duper-cves (fix only in iOS 27.2).
+- anereq_probe v2 pushed (0ddc526): distinct symbolIndex sweep
+  (idx=k per buffer) drives slot counter to ~255 -> x0x1010 writes
+  reach ~1MB past buf2 = heap OOB zero band; plus output-buffer and
+  high-byte (0x80|k) phases.
