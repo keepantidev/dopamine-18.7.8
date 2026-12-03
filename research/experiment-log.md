@@ -3667,3 +3667,21 @@ in-segment 0x8c2fe28 / 0x8c3332c / 0x8c33ce0 with REQ+0x1830/0x1838
 mapping arrays. Reaching the unchecked symbolIndex use needs a faithful
 fake H11ANEIn/ANERequest object graph — next step is RE of struct
 layout from the request-copyin path (externalMethod dispatcher).
+
+## ANE SendRequest path mapped (18.7.8 AppleH11ANEInterface)
+
+- Request struct `H11ANEProgramRequestArgsStruct` (0xA60) from weightBufs
+  ANEDirectIn: sel0 DeviceOpen (88B), sel2 ProgramSendRequest async
+  struct={ptr,0xA60}. Fields: total_InputBuffers@0x28,
+  inputBufferSymbolIndex[256]@0x2c (char per-buffer index!),
+  inputBufferSurfaceId[255]@0x12c, weightsBufferSurfaceId,
+  EventsAddr. -> anereq_probe in avetest.
+- processInputBufferMappingInfo = func 0x8c70614 with cold block
+  0x8c70960-0x8c728d4 (no ret inside - exits via b tail / shared epi).
+  Reached via cbz@0x8c707c8 (vcall ret==0). Emu drives it but bails at
+  loop gate cbnz x20@0x8c70b2c - needs real program/procedure objects.
+- thunk 0x8c72a90 (block entry) unpacks {+0x20 ctx,+0x28 req,+0x30 ptr2,
+  +0x38 w,+0x3c b,+0x3d b} -> calls 0x8c70614(x0=ctx,x1=req,x2=ptr2,
+  w3,w4,w5). Called via dispatch, no direct xref.
+- 18.7.10 ANE kext extracted (ane_18710.macho, TEXT_EXEC@0x8c14e60);
+  mapping func moved to ~0x8c7f0e0+, diff pending.
