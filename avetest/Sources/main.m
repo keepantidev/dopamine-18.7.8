@@ -25,6 +25,7 @@
 #include <spawn.h>
 #include <sys/event.h>
 #include <mach/thread_policy.h>
+#include <sys/fileport.h>
 #include <sys/xattr.h>
 #include <sys/mount.h>
 #include <setjmp.h>
@@ -6518,6 +6519,12 @@ static void ip6frag_probe(void)
 #ifndef IPV6_USE_MIN_MTU
 #define IPV6_USE_MIN_MTU 0x24
 #endif
+#ifndef IPV6_HOPOPTS
+#define IPV6_HOPOPTS 54
+#endif
+#ifndef IPV6_DSTOPTS
+#define IPV6_DSTOPTS 60
+#endif
     int32_t mn = 1280;
     setsockopt(tx, IPPROTO_IPV6, IPV6_USE_MIN_MTU, &mn, sizeof(mn));
     for (unsigned i = 0; i < 3; i++) {
@@ -6849,9 +6856,7 @@ static void cgshading_probe(void)
 // dangling knote -> kevent64 filt_aioprocess on reclaimed slot -> TAILQ_REMOVE
 // 8-byte kernel write. Fixed iOS 26.3 -> LIVE on 18.7.8. A12-compatible arm64e.
 // May panic if reclaim misses (filt_aioprocess on zeroed slot -> FAR=0x58).
-#define LOG(fmt, ...) printf(fmt "
-", ##__VA_ARGS__)
-typedef mach_port_t fileport_t;
+#define LOG(fmt, ...) printf(fmt "\n", ##__VA_ARGS__)
 extern int fileport_makeport(int fd, fileport_t *port);
 extern int fileport_makefd(fileport_t port);
 #ifndef SIGEV_KEVENT
