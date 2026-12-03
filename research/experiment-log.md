@@ -3743,3 +3743,26 @@ If derived from inputBufferSymbolIndex[] copyin (struct 0xA60, char
 array @+0x2c), primitive = confirmed kernel OOB write x3 flavors.
 Next: trace writer of obj+0x522f4 or emulate builder entry with fake
 obj to watch the field get populated from request data.
+
+## CORRECTED primitive geometry (deep trace of func 0x8c61550)
+
+- Builder allocs TWO kernel buffers via 0x84979b4 (OSObject-style alloc):
+  * buf1 [sp+0x200]: ~0xb2710 bytes - command buffer; internal field map:
+    +0x2f920/+0x31cfc/+0x320f8 = u32 arrays (idx*4 zero-writes)
+    +0x324f4 = symbol table base, 255 slots x 0x200 -> ends exactly at
+    +0x522f4 = SLOT COUNTER (u32, ++ per slot, capped ~0xff/0x200)
+  * buf2 [sp+0x1e0]: ~0x100000 bytes - second table; x27 = buf2+0xffff4
+- OOB write loop @0x8c6464c-0x8c646dc, iterates x20 < [x26+0x14]:
+    x27 += 0x200 per iter (starts buf2+0xffff4)
+    memset(buf2 + 0xffff4 + i*0x200 + counter*0x1010, 0, 0x200)
+    + optional second memset at +0x800 (w25 bit0)
+- counter*0x1010 with counter<=~0x200 => offset up to ~0x202000 past
+  buf2+0xffff4 => ~1MB BEYOND the 1MB buf2 = REAL kernel heap OOB,
+  linear zero-write, length = loop count, stride pattern 0x200/0x1010.
+- Only guard: ptr-range cmps on a DIFFERENT pointer (x1+0x200 within
+  region) - index value NEVER bounds-checked. op_idx capped at 0xf
+  nearby but symbol-slot counter is not.
+- anereq_probe v2 (commit 0ddc526): added distinct-index sweeps
+  (symbolIndex[k]=k, 0x80|k) to push counter to ~255, plus
+  total_OutputBuffers sweep for loop count. Distinct indices are the
+  key - repeated same index keeps counter low.
