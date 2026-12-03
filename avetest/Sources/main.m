@@ -7,7 +7,6 @@
 #include <unistd.h>
 #include <mach/mach.h>
 #include <mach/mach_host.h>
-#include <mach/mach_vm.h>
 #include <sys/utsname.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
@@ -7756,6 +7755,12 @@ static void aveprops_probe(void)
 }
 
 
+
+// mach_vm.h is unsupported on iOS SDK - declare missing entry points.
+// (mach_vm_allocate/deallocate/map + mach_make_memory_entry_64 already
+//  declared above with vm_map_t signatures.)
+extern kern_return_t mach_vm_protect(vm_map_t, uint64_t, uint64_t, boolean_t, vm_prot_t);
+extern kern_return_t mach_vm_read(vm_map_t, uint64_t, uint64_t, vm_offset_t *, mach_msg_type_number_t *);
 // ===== vmprot_probe: vm_map protect/copyout/shared-region fuzz =====
 // Targets from hidgate-poc 18.7.2->18.7.10 kernel diff audit:
 //   _vm_map_protect, _map_protect, _vm_map_copyout_internal,
@@ -7789,12 +7794,11 @@ static void vmprot_probe(void)
     // copyout/copyin via mach_vm_read/write on entry-backed regions
     // mach_make_memory_entry + map -> copyout_internal path
     mach_port_t mem_entry = MACH_PORT_NULL;
-    mach_vm_address_t src_addr = base;
-    mach_vm_size_t sz = 0x4000;
-    kr = mach_make_memory_entry_64(task, &sz, (mach_vm_address_t)&src_addr,
+    uint64_t esz = 0x4000;
+    kr = mach_make_memory_entry_64(task, &esz, (uint64_t)base,
         VM_PROT_READ|VM_PROT_WRITE, &mem_entry, MACH_PORT_NULL);
     printf("[vmp] make_memory_entry kr=%#x entry=%#x sz=%#llx\n",
-           kr, mem_entry, (unsigned long long)sz);
+           kr, mem_entry, (unsigned long long)esz);
     if (kr == KERN_SUCCESS && mem_entry != MACH_PORT_NULL) {
         vm_address_t dst = 0;
         kr = mach_vm_map(task, &dst, 0x4000, 0, VM_FLAGS_ANYWHERE,
