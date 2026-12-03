@@ -7754,6 +7754,82 @@ static void aveprops_probe(void)
     log_line("[i] aveprops: done\n");
 }
 
+
+// ===== vmprot_probe: vm_map protect/copyout/shared-region fuzz =====
+// Targets from hidgate-poc 18.7.2->18.7.10 kernel diff audit:
+//   _vm_map_protect, _map_protect, _vm_map_copyout_internal,
+//   _vm_map_exec, _vm_shared_region_enter, _vm_shared_region_map_file.
+// App-reachable via mach_vm_*/mprotect/mach_make_memory_entry.
+// Edge matrix: protections x memory-entry vs anon x remap chains.
+static void vmprot_probe(void)
+{
+    sum_line("vmprot: vm_map edge fuzz start");
+    printf("[vmp] vm_map_protect/copyout/shared-region edge matrix\n");
+    mach_port_t task = mach_task_self();
+    vm_address_t base = 0;
+    kern_return_t kr = mach_vm_allocate(task, &base, 0x100000, VM_FLAGS_ANYWHERE);
+    if (kr != KERN_SUCCESS) { sum_line("vmprot: alloc fail %x", kr); return; }
+    memset((void *)(uintptr_t)base, 0x41, 0x1000);
+
+    // protection matrix on submap ranges
+    static const vm_prot_t prots[] = {
+        VM_PROT_NONE, VM_PROT_READ, VM_PROT_WRITE, VM_PROT_READ|VM_PROT_WRITE,
+        VM_PROT_READ|VM_PROT_EXECUTE, VM_PROT_ALL, (vm_prot_t)0x80000000 };
+    for (unsigned i = 0; i < sizeof(prots)/sizeof(prots[0]); i++) {
+        vm_address_t a = base + 0x1000 * (i + 1);
+        kern_return_t r = mach_vm_protect(task, a, 0x1000, FALSE, prots[i]);
+        if (r == KERN_SUCCESS && (prots[i] & VM_PROT_READ)) {
+            volatile uint8_t v = *(volatile uint8_t *)(uintptr_t)a;
+            (void)v;
+        }
+    }
+    printf("[vmp] protect matrix done\n");
+
+    // copyout/copyin via mach_vm_read/write on entry-backed regions
+    // mach_make_memory_entry + map -> copyout_internal path
+    mach_port_t mem_entry = MACH_PORT_NULL;
+    mach_vm_address_t src_addr = base;
+    mach_vm_size_t sz = 0x4000;
+    kr = mach_make_memory_entry_64(task, &sz, (mach_vm_address_t)&src_addr,
+        VM_PROT_READ|VM_PROT_WRITE, &mem_entry, MACH_PORT_NULL);
+    printf("[vmp] make_memory_entry kr=%#x entry=%#x sz=%#llx\n",
+           kr, mem_entry, (unsigned long long)sz);
+    if (kr == KERN_SUCCESS && mem_entry != MACH_PORT_NULL) {
+        vm_address_t dst = 0;
+        kr = mach_vm_map(task, &dst, 0x4000, 0, VM_FLAGS_ANYWHERE,
+                          mem_entry, 0, FALSE,
+                          VM_PROT_READ|VM_PROT_WRITE,
+                          VM_PROT_READ|VM_PROT_WRITE,
+                          VM_INHERIT_COPY);
+        printf("[vmp] map entry -> kr=%#x dst=%#llx\n", kr, (unsigned long long)dst);
+        if (kr == KERN_SUCCESS) {
+            // now protect/exec transitions on entry-backed map
+            mach_vm_protect(task, dst, 0x4000, FALSE, VM_PROT_READ|VM_PROT_EXECUTE);
+            mach_vm_protect(task, dst, 0x4000, FALSE, VM_PROT_READ|VM_PROT_WRITE);
+            // copyout via mach_vm_read into it
+            vm_offset_t data = 0; mach_msg_type_number_t dc = 0;
+            kr = mach_vm_read(task, dst, 0x1000, &data, &dc);
+            printf("[vmp] read-back kr=%#x\n", kr);
+            if (kr == KERN_SUCCESS && data) {
+                vm_deallocate(task, data, dc);
+            }
+        }
+        mach_port_deallocate(task, mem_entry);
+    }
+
+    // shared-region edge: vm_shared_region_enter equivalent via
+    // repeated mprotect on dyld cache-adjacent + file-backed maps
+    // (posix_spawn path touches _vm_shared_region_map_file)
+    for (int i = 0; i < 32; i++) {
+        vm_address_t a = base + 0x20000 + (i * 0x1000);
+        mach_vm_protect(task, a, 0x1000, TRUE,
+                        (i & 1) ? VM_PROT_READ : VM_PROT_READ|VM_PROT_WRITE);
+    }
+    printf("[vmp] shared-region churn done\n");
+    mach_vm_deallocate(task, base, 0x100000);
+    sum_line("vmprot: done - kernel alive");
+}
+
 @interface RootVC : UIViewController
 - (void)copyLog;
 - (UIButton *)roundedButton:(NSString *)t color:(UIColor *)c frame:(CGRect)f;
@@ -7922,6 +7998,7 @@ static void aveprops_probe(void)
         SWEEP_PHASE(pfroute_probe);        // 20698 PF_ROUTE GENMASK heap overflow - may panic
         SWEEP_PHASE(ave_ntl_probe);        // 112705 AVE2 NumberOfTemporalLayers OOB - may panic (videocodecd)
         SWEEP_PHASE(aveprops_probe);      // 112470/112689/112468 AVE2 property-gate wave - may panic
+        SWEEP_PHASE(vmprot_probe);        // vm_map protect/copyout/shared-region edge fuzz (18.7.10)
         SWEEP_PHASE(ave_alpha_probe);      // 112468/9/70 Hcamael OOB write (panic CONFIRMED on 26.6.2) - may panic
         SWEEP_PHASE(ave_malsurf_probe);    // 64747 malformed IOSurface -> AVE_CalcBufSizeOf* overflow - may panic
         SWEEP_PHASE(ave_res_probe);        // 112705 huge-res OOB write (Lak453 panic PoC) - may panic
