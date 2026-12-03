@@ -7661,7 +7661,7 @@ static void aveprops_probe(void)
                 [pairs addObject:@{@"poc": @(i), @"ref": @(i & 0xF),
                                     @"layer": @(i % 4), @"tid": @(i % 8)}];
             }
-            OSStatus ps = VTSessionSetProperty(s, CFSTR(dpb_keys[ki]),
+            OSStatus ps = VTSessionSetProperty(s, (__bridge CFStringRef)[NSString stringWithUTF8String:dpb_keys[ki]],
                 (__bridge CFTypeRef)pairs);
             printf("[i] aveprops: dpb key=%s cnt=%d st=%d%s\n",
                    dpb_keys[ki], cnt, (int)ps,
@@ -7702,7 +7702,7 @@ static void aveprops_probe(void)
             if (st != noErr || !s) continue;
             VTSessionSetProperty(s, kVTCompressionPropertyKey_RealTime,
                                  kCFBooleanTrue);
-            OSStatus ps = VTSessionSetProperty(s, CFSTR(mctf_keys[ki]),
+            OSStatus ps = VTSessionSetProperty(s, (__bridge CFStringRef)[NSString stringWithUTF8String:mctf_keys[ki]],
                 (__bridge CFTypeRef)@(mctf_vals[vi]));
             printf("[i] aveprops: mctf %s=%d st=%d%s\n", mctf_keys[ki],
                    mctf_vals[vi], (int)ps, ps == noErr ? " <<<ACCEPTED" : "");
@@ -7742,7 +7742,7 @@ static void aveprops_probe(void)
             if (st != noErr || !s) continue;
             VTSessionSetProperty(s, kVTCompressionPropertyKey_RealTime,
                                  kCFBooleanTrue);
-            OSStatus ps = VTSessionSetProperty(s, CFSTR(ps_keys[ki]),
+            OSStatus ps = VTSessionSetProperty(s, (__bridge CFStringRef)[NSString stringWithUTF8String:ps_keys[ki]],
                 (__bridge CFTypeRef)@(ps_vals[vi]));
             printf("[i] aveprops: ps %s=%d st=%d%s\n", ps_keys[ki],
                    ps_vals[vi], (int)ps, ps == noErr ? " <<<ACCEPTED" : "");
