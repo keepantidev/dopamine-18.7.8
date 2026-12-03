@@ -3713,3 +3713,33 @@ performed it, measured dst = table + idx*0x200:
 512-byte zero memset at attacker-influenced index*0x200. Primitive
 confirmed mechanically; reachability via SendRequest
 inputBufferSymbolIndex[] = anereq_probe sweep on device.
+
+## Data-flow trace: index cell provenance (func 0x8c61550-0x8c67b90)
+
+- OOB site 0x8c64624 sits inside giant function pacibsp@0x8c61550,
+  ret@0x8c67b90 (~26KB firmware-command builder).
+- [sp,#0x160] is a REUSED spill slot. Two stores found:
+  * @0x8c62580: x14 = rounded byte count (udiv/mul path) - not a ptr
+  * @0x8c63b98: x10 = [sp,#0x200] + 0x522f4  -> ptr into big kernel
+    object (program/context), field u32 at +0x522f4 zeroed via str wzr
+- At OOB site: `ldr x8,[sp,#0x160]; ldr w8,[x8]` reads that u32 field
+  -> used as index for THREE unchecked writes:
+    1. str wzr,[arr1 + idx*4]  @0x8c645e8 (arrays [sp+0xc0],[sp+0xd8],
+       [sp+0xd0] - u32 zero writes at idx*4, NO bounds check)
+    2. memset(base + idx*0x200, 0, 0x200) @0x8c64638
+    3. memset(ctx + idx*0x1010, 0, 0x200) @0x8c64684 (umaddl)
+- Only ptr-range cmps (x1+0x200 within [start,end]) guard the DEST
+  region, never the index value itself.
+- xref sweep for inputBufferArgs->symbolIndex strings: use-sites at
+  0x8c77b24, 0x8c781bc, 0x8c79a88, 0x8c7d4c4, 0x8c80e10, 0x8c83d78,
+  0x8c859b0, 0x8c85da4 - all in LATER funcs (0x8c7xxxx), i.e. the
+  request->args parsing happens after/independent of builder.
+- op_idx IS bounds-checked (cmp w8,#0xf @0x8c77a8c) but maps through
+  a 16-entry table to a record index used at *0xc08 stride - separate
+  index family, not symbolIndex.
+
+OPEN: whether u32 @obj+0x522f4 == user symbolIndex or a derived slot.
+If derived from inputBufferSymbolIndex[] copyin (struct 0xA60, char
+array @+0x2c), primitive = confirmed kernel OOB write x3 flavors.
+Next: trace writer of obj+0x522f4 or emulate builder entry with fake
+obj to watch the field get populated from request data.
