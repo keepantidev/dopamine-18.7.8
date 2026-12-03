@@ -7,6 +7,7 @@
 #include <unistd.h>
 #include <mach/mach.h>
 #include <mach/mach_host.h>
+#include <mach/mach_vm.h>
 #include <sys/utsname.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
