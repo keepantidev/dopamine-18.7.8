@@ -7772,7 +7772,7 @@ static void vmprot_probe(void)
     sum_line("vmprot: vm_map edge fuzz start");
     printf("[vmp] vm_map_protect/copyout/shared-region edge matrix\n");
     mach_port_t task = mach_task_self();
-    vm_address_t base = 0;
+    uint64_t base = 0;
     kern_return_t kr = mach_vm_allocate(task, &base, 0x100000, VM_FLAGS_ANYWHERE);
     if (kr != KERN_SUCCESS) { sum_line("vmprot: alloc fail %x", kr); return; }
     memset((void *)(uintptr_t)base, 0x41, 0x1000);
@@ -7782,7 +7782,7 @@ static void vmprot_probe(void)
         VM_PROT_NONE, VM_PROT_READ, VM_PROT_WRITE, VM_PROT_READ|VM_PROT_WRITE,
         VM_PROT_READ|VM_PROT_EXECUTE, VM_PROT_ALL, (vm_prot_t)0x80000000 };
     for (unsigned i = 0; i < sizeof(prots)/sizeof(prots[0]); i++) {
-        vm_address_t a = base + 0x1000 * (i + 1);
+        uint64_t a = base + 0x1000 * (i + 1);
         kern_return_t r = mach_vm_protect(task, a, 0x1000, FALSE, prots[i]);
         if (r == KERN_SUCCESS && (prots[i] & VM_PROT_READ)) {
             volatile uint8_t v = *(volatile uint8_t *)(uintptr_t)a;
@@ -7800,7 +7800,7 @@ static void vmprot_probe(void)
     printf("[vmp] make_memory_entry kr=%#x entry=%#x sz=%#llx\n",
            kr, mem_entry, (unsigned long long)esz);
     if (kr == KERN_SUCCESS && mem_entry != MACH_PORT_NULL) {
-        vm_address_t dst = 0;
+        uint64_t dst = 0;
         kr = mach_vm_map(task, &dst, 0x4000, 0, VM_FLAGS_ANYWHERE,
                           mem_entry, 0, FALSE,
                           VM_PROT_READ|VM_PROT_WRITE,
@@ -7826,7 +7826,7 @@ static void vmprot_probe(void)
     // repeated mprotect on dyld cache-adjacent + file-backed maps
     // (posix_spawn path touches _vm_shared_region_map_file)
     for (int i = 0; i < 32; i++) {
-        vm_address_t a = base + 0x20000 + (i * 0x1000);
+        uint64_t a = base + 0x20000 + (i * 0x1000);
         mach_vm_protect(task, a, 0x1000, TRUE,
                         (i & 1) ? VM_PROT_READ : VM_PROT_READ|VM_PROT_WRITE);
     }
