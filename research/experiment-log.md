@@ -3789,3 +3789,36 @@ obj to watch the field get populated from request data.
   (idx=k per buffer) drives slot counter to ~255 -> x0x1010 writes
   reach ~1MB past buf2 = heap OOB zero band; plus output-buffer and
   high-byte (0x80|k) phases.
+
+## Second-stage strategy (path b)
+
+Primitive (18.7.8, func 0x8c61550 builder):
+- buf1 ~0xb2710B command buffer; symbol table @+0x324f4, 255 slots
+  x0x200, slot counter @+0x522f4 (u32, ++ per slot, ~cap 0xff/0x200).
+- buf2 ~0x100000B second buffer; memset chain writes
+  buf2+0xffff4 + i*0x200 + counter*0x1010, 0x200 zeros per iter,
+  i < [x26+0x14] (loop count), optional +0x800 second memset.
+- counter*0x1010 max ~0xFF0F0 -> writes land ~1MB past buf2 start =
+  past buf2 end (if buf2=1MB) into adjacent kernel heap.
+- Zeros only; length = count*0x200 contiguous band at stride pattern.
+
+Groom plan:
+- buf1/buf2 are large allocs (>500KB) -> kalloc.large / VM region,
+  page granularity. Spray = repeated ANE SendRequests (each allocs
+  its own pair) or IOSurface/ANE-model allocs of similar size to
+  place victim objects right after buf2.
+- Trigger request N with distinct symbolIndex[0..254] -> counter~255
+  -> zero band covers buf2+0x1FExxx..+0x20xxxx = whatever follows.
+- Candidates to zero: adjacent ANE command buffer headers (corrupt
+  programHandle tables -> type confusion), IOSurface kernel obj
+  (zero length/pixel fields -> OOB R/W), or buf1 of next request.
+
+Intra-buf1 fallback:
+- idx=255 memset covers buf1+0x522f4..0x524f4 = counter + fields
+  right after symbol table (unknown metadata, possibly ptrs) ->
+  NULL-deref or secondary corruption without leaving the object.
+
+Open items:
+- exact buf2 alloc size (metaclass descriptor @kc 0x7b62d48 ambiguous)
+- loop count driver [x26+0x14] (probably #procedures/buffer groups)
+- whether counter increments per DISTINCT symbolIndex or per buffer
