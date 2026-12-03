@@ -3599,3 +3599,26 @@ decmpfs_leak probe; Bytes-from-Abyss covered by decmpfs_abyss+fuzzers.
 Pending: PF_KEY 28972 real PoC (attachment 404, needs root anyway),
 kern.ipc 112474/84495/112514 (no public PoC), IOMFB sel95 (may be
 newer-path only).
+
+## 2026-12-03 — kernelcache function-emulation pipeline (no device)
+
+Goal: emulate iOS kernel functions with Unicorn instead of a device.
+
+Assets (local):
+- `kernelcache_diff/kc_1878_xs.decompressed` — 18.7.8 iPhone XS (iPhone11,2) kernelcache, decompressed MH_FILESET (56.6MB)
+- `kernelcache_diff/fileset_map.json` — name -> (vmaddr, fileoff) for all 224 kexts
+- Carved: `kernelcache_diff/ane_1878.macho` (AppleH11ANEInterface @0x385ef0, 3.69MB)
+
+Key offsets (fileset):
+- com.apple.kernel @0x8000 vm 0xfffffff00700c000
+- AppleAVE2 @0x228dc0 vm 0xfffffff00722cdc0
+- AppleH11ANEInterface @0x385ef0 vm 0xfffffff007389ef0
+- AppleJPEGDriver @0x3f5790 vm 0xfffffff0073f9790
+- AppleSEPKeyStore @0xfffffff00752d750 fileoff 0x529750
+- IOHIDFamily, IOSurface also mapped
+
+ANE CVE-2026-84494/112696 target: `processInputBufferMappingInfo` — symbolIndex u32 at +0x204 of 0xb40-stride mapping record, unchecked vs totInputBuffers -> OOB x16 read / x0x200 write in kernel tables (duper-cves 11_kext_oob §3b). 18.7.8 has NO validation strings (added in 27.2). Function location: needs pattern-match on `umaddl x9, w11, w12` + `lsl x10, x22, #9` / `lsl x10, x22, #4` sequence, or kext symbol table if present.
+
+Unicorn 2.1.4 + capstone installed (pip). Emulation plan: map carved Mach-O segments at their vmaddrs, hook BL targets (stub returns), log memory accesses outside mapped input buffer = OOB proof. Hard part: kernel functions call IOKit helpers — need stub layer.
+
+Also confirmed dead-ends: Revyl cloud iOS = simulator (rejected real-device IPA), no free kernel emulation exists.
