@@ -4124,6 +4124,121 @@ static void ane_req_probe(void)
     log_line("[i] anereq: done\n");
 }
 
+// ===== SAFE ANE probe: valid requests only, ZERO OOB, cannot panic =====
+// Same setup as ane_req_probe (load hwx model, 2 IOSurfaces, H11ANEIn
+// conn, sel0 DeviceOpen, sel2 ProgramSendRequest) but ONLY sends
+// in-bounds requests: idx stays 0, counts within array bounds, all
+// surfaceIds valid. Purpose: confirm the ANE direct path works on
+// 18.7.8, capture baseline kr codes + IOSurfaceGetID range + whether
+// field_18/procedureId in-bounds values change kr. No heap corruption.
+static void ane_safe_probe(void)
+{
+    log_line("[i] anesafe: SAFE ANE probe start (valid reqs only)\n");
+    static void *ane_fw;
+    if (!ane_fw)
+        ane_fw = dlopen("/System/Library/PrivateFrameworks/"
+                        "AppleNeuralEngine.framework/AppleNeuralEngine",
+                        RTLD_NOW);
+    if (!ane_fw) { sum_line("anesafe: fw dlopen fail"); return; }
+    Class ANEClient = NSClassFromString(@"_ANEClient");
+    Class ANEModel  = NSClassFromString(@"_ANEModel");
+    if (!ANEClient || !ANEModel) { sum_line("anesafe: classes missing"); return; }
+
+    NSString *tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                     @"ane_hwx.macho"];
+    NSString *res = [[NSBundle mainBundle] pathForResource:@"ane_hwx"
+                                                     ofType:@"bin"];
+    if (!res) { sum_line("anesafe: resource missing"); return; }
+    NSData *orig = [NSData dataWithContentsOfFile:res];
+    if (!orig || orig.length < 0x1000) { sum_line("anesafe: bad blob"); return; }
+    [orig writeToFile:tmp atomically:YES];
+    id anec = [ANEClient performSelector:@selector(sharedConnection)];
+    if (!anec) { sum_line("anesafe: no sharedConnection"); return; }
+    NSURL *url = [NSURL fileURLWithPath:tmp];
+    id md = [ANEModel performSelector:@selector(modelAtURL:key:)
+                       withObject:url withObject:@""];
+    if (!md) { sum_line("anesafe: modelAtURL nil"); return; }
+    NSMutableDictionary *opts = [NSMutableDictionary dictionary];
+    [opts setValue:tmp forKey:@"kANEFIsInMemoryModelTypeKey"];
+    NSError *err = nil;
+    ((BOOL (*)(id,SEL,id,id,unsigned,NSError**))objc_msgSend)(
+        anec, @selector(loadModel:options:qos:error:),
+        md, opts, 2, &err);
+    unsigned long long ph = [[md valueForKey:@"programHandle"]
+                             unsignedLongLongValue];
+    sum_line("anesafe: load handle=%#llx err=%@", ph,
+             err.localizedDescription);
+    if (!ph) { log_line("[i] anesafe: no programHandle, skip\n"); return; }
+
+    IOSurfaceRef inout = ane_mk_surface(0x4000, 0x4000);
+    IOSurfaceRef wsurf = ane_mk_surface(0x4000, 0x4000);
+    if (!inout || !wsurf) { sum_line("anesafe: IOSurfaceCreate fail"); return; }
+    uint32_t inoutID = IOSurfaceGetID(inout);
+    uint32_t wID = IOSurfaceGetID(wsurf);
+    uint32_t inoutID2 = IOSurfaceGetID(ane_mk_surface(0x100,0x100));
+    sum_line("anesafe: IOSurfaceGetID inout=%u w=%u small=%u",
+             inoutID, wID, inoutID2);
+
+    io_service_t svc = IOServiceGetMatchingService(
+        kIOMainPortDefault, IOServiceMatching("H11ANEIn"));
+    if (!svc) { sum_line("anesafe: no H11ANEIn service"); return; }
+    io_connect_t conn = IO_OBJECT_NULL;
+    kern_return_t okr = IOServiceOpen(svc, mach_task_self(), 1, &conn);
+    IOObjectRelease(svc);
+    if (okr != KERN_SUCCESS || !conn) {
+        sum_line("anesafe: IOServiceOpen kr=%#x", okr); return;
+    }
+    log_line("[i] anesafe: H11ANEIn conn=%u open\n", conn);
+
+    struct ANEDevInfo din; memset(&din, 0, sizeof(din));
+    din.f[0] = ph;
+    uint8_t dinout[88]; memset(dinout, 0, sizeof(dinout));
+    size_t dosz = sizeof(dinout);
+    kern_return_t dkr = IOConnectCallStructMethod(conn, 0,
+        &din, sizeof(din), dinout, &dosz);
+    sum_line("anesafe: DeviceOpen kr=%#x outsz=%zu", dkr, dosz);
+
+    mach_port_t wake = MACH_PORT_NULL;
+    mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &wake);
+    mach_port_insert_right(mach_task_self(), wake, wake,
+                           MACH_MSG_TYPE_MAKE_SEND);
+
+    struct ANEReqArgs *rq = calloc(1, sizeof(*rq));
+    uint64_t sin[2] = { (uint64_t)rq, sizeof(*rq) };
+
+    // In-bounds matrix: vary ONLY fields that stay inside valid ranges.
+    // field_18/procedureId get small in-bounds values (0..3) - these are
+    // the idx candidates but kept < 128 so desc lookup stays in-table.
+    static const uint32_t pids[] = {0,1,2,3};
+    static const uint64_t f18s[] = {0,1,2,3};
+    int sent = 0;
+    for (unsigned a = 0; a < sizeof(pids)/sizeof(pids[0]); a++) {
+      for (unsigned b = 0; b < sizeof(f18s)/sizeof(f18s[0]); b++) {
+        memset(rq, 0, sizeof(*rq));
+        rq->programHandle = ph;
+        rq->procedureId = pids[a];
+        rq->field_18 = f18s[b];          // in-bounds idx candidates
+        rq->total_OutputBuffers = 1;
+        rq->outputBufferSurfaceId[0] = inoutID;
+        rq->weightsBufferSurfaceId = wID;
+        rq->total_InputBuffers = 2;
+        rq->inputBufferSurfaceId[0] = inoutID;
+        rq->inputBufferSurfaceId[1] = inoutID;
+        rq->inputBufferSymbolIndex[0] = 0;
+        rq->inputBufferSymbolIndex[1] = 1;
+        kern_return_t kr = IOConnectCallAsyncMethod(conn, 2, wake,
+            NULL, 0, NULL, 0, sin, sizeof(sin), NULL, NULL, NULL, NULL);
+        log_line("[i] anesafe: pid=%u f18=%llu kr=%#x sent=%d\n",
+                 pids[a], f18s[b], kr, ++sent);
+        usleep(80000);
+      }
+    }
+    sum_line("anesafe: done sent=%d (all in-bounds, no OOB)", sent);
+    free(rq);
+    IOServiceClose(conn);
+    log_line("[i] anesafe: done\n");
+}
+
 // ===== CVE-2026-28819: Skywalk/AppleBCM packet_copy OOB write =====
 // Recon + selector sweep on IOSkywalkInterface / AppleBCMWLAN user clients.
 // The real trigger needs a crafted mbuf/pkt; first find what selectors
@@ -8579,70 +8694,17 @@ static void vmprot_probe(void)
         // sweep: live leads first. jpeg_uaf removed - CVE-2026-20687 fixed in 18.7.7.
         // ds_probe removed from auto-run - map_and_slide EINVAL dead end.
 #define SWEEP_PHASE(fn) sum_line(">> " #fn); fn(); sum_line("<< " #fn " done")
-        SWEEP_PHASE(svc_open_census);   // map reachable kernel attack surface first
-        SWEEP_PHASE(decmpfs_leak);      // 113910 LZBITMAP kernel mem disclosure (KASLR!)
-        SWEEP_PHASE(decmpfs_abyss);     // decmpfs bytes_read underflow -> uninit kernel pages
-        SWEEP_PHASE(decmpfs_rsrc_fuzz3); // rsrcfz v3: abyss-baseline + single mutations
-        SWEEP_PHASE(decmpfs_rsrc_fuzz4); // rsrcfz v4: decode-path fuzz on working baseline
-        SWEEP_PHASE(decmpfs_rsrc_fuzz5); // rsrcfz v5: amplify chunk512 decode leak
-        SWEEP_PHASE(decmpfs_zlib_probe); // 113910 type-4 zlib under-produce KVA leak
-        SWEEP_PHASE(svc_selmap_fuzz);   // generic selmap over all OPEN services
-        // keystore_probe dropped - sel0/1 are ping selectors, dead end
-        // ave_recon dropped - VT clamps dims before kernel, 64747 unreachable via VT
-        SWEEP_PHASE(iosurface_accel_recon); // 64760 IOSurfaceAccelerator kernel state leak
-        SWEEP_PHASE(m2scaler_kva_leak_probe); // AppleM2ScalerCSC get_iosaDiag KVA leak (likely CVE-2026-64709)
-        SWEEP_PHASE(ane_recon_probe);      // ANE/AVD user-client type census (84494/112696/28928)
-        SWEEP_PHASE(aio_kq_leak_probe);  // 84530 AIO kqueue kn_sdata kernel heap ptr leak
-        SWEEP_PHASE(cmsg_leak_probe);    // 43654 sbcreatecontrol CMSG padding heap leak
-        SWEEP_PHASE(iointerest_leak_probe); // 65371 console-security interest KVA leak
-        SWEEP_PHASE(ioprop_leak_probe);    // generic IOKit property KVA sweep (28943-class)
-        SWEEP_PHASE(uninit_leak_probe);    // 65405 host/task/proc info uninit KVA leak
-        SWEEP_PHASE(iosf_uaf_probe);     // 112477 IOSurfaceRoot registry UAF - may panic
-        SWEEP_PHASE(jpeg_uaf_probe);    // 43816 async+close UAF - BEFORE fuzz wedges queue
-        SWEEP_PHASE(jpeg_fuzz43816);    // 43816 field/bufsize/jpegmut/churn fuzz
-        SWEEP_PHASE(ane_prewire_probe); // 43748 H11ANEIn prewire OOB heap write - may panic
-        SWEEP_PHASE(ane_sysv_probe);    // 43748 sysv-msg m_ts infoleak escalation - may panic
-        SWEEP_PHASE(ane_coreml_probe);  // 43748 CoreML 254-input addchain (iOS18-safe path) - may panic
-        SWEEP_PHASE(ane_hwx_probe);     // 84494/112696 ANE mach-O symbolIndex OOB - may panic
-        SWEEP_PHASE(ane_req_probe);     // 84494/112696 SendRequest symbolIndex OOB (direct H11ANEIn) - may panic
-        SWEEP_PHASE(skywalk_probe);     // 28819 IOSkywalk/BCM user-client recon+selmap - may panic
-        SWEEP_PHASE(iohid_leak_probe);  // 28943 IOHID getProperty KVA leak (no panic)
-        SWEEP_PHASE(hidfp_uaf_probe);   // 28992 FastPath sel2/sel1 lifecycle race - may panic
-        SWEEP_PHASE(ipctab_probe);      // ipc port-request table OOB race (27.2 fix wave) - may panic
-        SWEEP_PHASE(ipcreq_probe);      // 112507 refined request-table race (cinder27) - may panic
-        SWEEP_PHASE(igmp_uaf_probe);    // 86916 multicast ip_msource UAF (live on ALL 18.x) - may panic
-        SWEEP_PHASE(ipcfree_probe);     // 112517/112516/112514 ipc freelist churn (27.2 wave) - may panic
-        SWEEP_PHASE(machvm_edge_probe); // mach_make_memory_entry_internal 18.7.10 patch target (43724-class)
-        SWEEP_PHASE(resolver_sig_probe); // SO_RESOLVER_SIGNATURE len sweep (sosetoptlock/NECP 18.7.9)
-        SWEEP_PHASE(posix_spawn_probe);  // posix_spawn attr matrix (18.7.10 patch)
-        SWEEP_PHASE(ip6mcast_probe);     // ip6_setmoptions/inp_join_group fuzz (18.7.10)
-        SWEEP_PHASE(excport_probe);      // exception_deliver/set_exception_ports (18.7.10)
-        SWEEP_PHASE(ip6frag_probe);      // _ip6_do_fragmentation loopback frag/reassembly (18.7.10)
-        SWEEP_PHASE(pfkey_probe);        // key_spdadd/key_validate reachability (18.7.10)
-        SWEEP_PHASE(aio_krw_probe);      // AIO kevent UAF -> KRW chain (26.3 fix, live on 18.7.8) - may panic
-        SWEEP_PHASE(pmap_refcount_probe); // pt_desc uint16 overflow -> dangling L3 PTE kernel R/W (A13-A19 confirmed, A12?) - may panic
-        SWEEP_PHASE(ipopt_uaf_probe);    // 43822 ip_input IP_OPTIONS UAF fuzz - may panic
-        SWEEP_PHASE(ave2uc_probe);      // 64747 AppleAVE2 LRB 32-bit overflow - BEFORE necp
-        SWEEP_PHASE(ave2_64747_probe);  // 64747 macOS->iOS wire-format create/configure probe
-        SWEEP_PHASE(necp_uaf_probe);    // 43778 NECP flow_registration dual-free race
-        SWEEP_PHASE(necp_race2_probe);  // 43778 v2: REMOVE_FLOW x8 vs REMOVE + same-client reclaim - LAST, may panic
-        SWEEP_PHASE(so_stat_probe);    // 28972 AF_UNIX SO_STATISTICS_EVENT type confusion - LAST, may panic
-        // --- CVE-2026-26xx live-on-18.x batch (fixed only in 26.6.1/26.7.2, never backported) ---
-        SWEEP_PHASE(aks_oob_probe);         // 65343 AppleKeyStore OOB read -> KASLR
-        SWEEP_PHASE(pfroute_probe);        // 20698 PF_ROUTE GENMASK heap overflow - may panic
-        SWEEP_PHASE(ave_ntl_probe);        // 112705 AVE2 NumberOfTemporalLayers OOB - may panic (videocodecd)
-        SWEEP_PHASE(aveprops_probe);      // 112470/112689/112468 AVE2 property-gate wave - may panic
-        SWEEP_PHASE(vmprot_probe);        // vm_map protect/copyout/shared-region edge fuzz (18.7.10)
-        SWEEP_PHASE(ave_alpha_probe);      // 112468/9/70 Hcamael OOB write (panic CONFIRMED on 26.6.2) - may panic
-        SWEEP_PHASE(ave_malsurf_probe);    // 64747 malformed IOSurface -> AVE_CalcBufSizeOf* overflow - may panic
-        SWEEP_PHASE(ave_res_probe);        // 112705 huge-res OOB write (Lak453 panic PoC) - may panic
-        SWEEP_PHASE(aks_race_probe);       // 20637 AppleSEPKeyStore open/close UAF race - may panic
-        SWEEP_PHASE(getattrlist_oob_probe); // 65349 getattrlist slot51 OOB write - may panic
-        SWEEP_PHASE(iogpu_uaf_probe);       // 64788 IOGPUFamily kalloc.256 UAF via Metal - LAST (app-abort risk)
-        SWEEP_PHASE(mediaremoted_probe);  // 43723 mediaremoted traversal file-write (mobile)
-        SWEEP_PHASE(cgshading_probe);     // 112611 CoreGraphics shading OOB write (userspace, may crash app)
-        SWEEP_PHASE(vtstream_probe);      // 112415/112416 HEVC layer-id + AVC slices param-set fuzz
-        SWEEP_PHASE(msgpeek_probe);        // SCM_RIGHTS MSG_PEEK cluster-zero PANIC - absolute LAST
+        // ===== SAFE BUILD: recon + read-only + valid-request probes ONLY =====
+        // Everything that can panic (heap overflow/UAF/race/OOB/fuzz) is
+        // removed. Kept: service census, ANE client census, a valid-request
+        // ANE probe (ane_safe_probe, idx stays in-bounds), and getProperty
+        // leaks which are read-only IOKit calls and cannot corrupt kernel.
+        SWEEP_PHASE(svc_open_census);   // enumerate reachable services (no requests)
+        SWEEP_PHASE(ane_recon_probe);   // ANE/AVD user-client type census (open/close only)
+        SWEEP_PHASE(ane_safe_probe);    // VALID ANE SendRequest only - in-bounds, no OOB
+        SWEEP_PHASE(ioprop_leak_probe); // generic getProperty KVA sweep (read-only)
+        SWEEP_PHASE(iohid_leak_probe);  // IOHID getProperty KVA leak (read-only, no panic)
+        // --- all panic-capable probes removed for safe build ---
 #undef SWEEP_PHASE
         sum_line("=== SWEEP COMPLETE - kernel alive ===");
         printf("[i] AVETest: slim sweep finished\n");
