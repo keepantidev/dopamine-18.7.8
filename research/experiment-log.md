@@ -4182,3 +4182,23 @@ PROVEN: user-influenced u32 index -> OOB kernel read up to ~388KB past
 18.7.12; downstream record-builder heap overflow primitive emulated
 (count x 0x18 into ~135-cap dest, kernel-ptr content). Remaining:
 field mapping (device sweep) + heap grooming for controlled desc.
+
+## END-TO-END PROOF (emu_builder_idx.py) — record overflow via idx=200
+
+Full chain executed in Unicorn with real 18.7.8 kernel code:
+- submit func 0x8c77e60 with REQCTX+0x18=200: slot-loop ran exactly
+  count=0x20 iters over proginfo+idx*0x400+0x258 array, clean ret
+  (per-buffer calls NOP'd; enqueue work-list needed self-linked
+  sentinel at obj+0xdfa8+0x68/0x70 to terminate).
+- builder func 0x8c72ae4 with CTX+0x1c=200: reached record-builder
+  0x8c73c28 with w2=0xc8, desc=0x78108db0 = db_obj+0x3621d PAST the
+  862KB object end (same OOB addr as parse func).
+- record-builder wrote ~512 records x0x18 (~12KB) into dest=obj+0xca8
+  (cap ~135) -> ~6KB+ heap overflow, content = kernel pointers.
+- In real kernel the OOB desc content = adjacent heap (grooming
+  needed for controlled count); write fires regardless once count big.
+
+VERDICT: user-influenced u32 slot index -> OOB kernel read ->
+count-driven heap overflow with kernel-ptr content. Live on
+18.7.8/18.7.10/18.7.12. Remaining: user-field mapping (phase7 IPA)
++ heap grooming.
