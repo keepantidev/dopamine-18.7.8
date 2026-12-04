@@ -3822,3 +3822,29 @@ Open items:
 - exact buf2 alloc size (metaclass descriptor @kc 0x7b62d48 ambiguous)
 - loop count driver [x26+0x14] (probably #procedures/buffer groups)
 - whether counter increments per DISTINCT symbolIndex or per buffer
+
+## Emulation session 2 (emu_builder.py, emu_parse.py)
+
+- emu_builder.py: full-map ANE kext + skipdata PAC/LSE/brk/xpac NOP
+  (10063 patched), BL-site table, stubbed allocator 0x84979b4 ->
+  synthetic buf1/buf2, memset interceptor w/ bounds logging.
+- Builder 0x8c61550 ran 893 insns -> early gates. populate()
+  0x8c5e284 produces out-params [sp+0x238]/[sp+0x298] that builder
+  dereferences everywhere -> injected fake objects -> reached
+  0x8c62188, error 0xe00002bd from validator 0x8c175xx.
+- BLOCKER: builder needs REAL compiled-program objects produced by
+  populate() from a loaded ANE mach-O. Fake objects can't satisfy
+  vtable/PAC-auth'd field checks deep in the tree.
+- emu_parse.py: request-parse func 0x8c7651c emulated with crafted
+  req/args. Forced past gates 0x8c4fab4/0x8c2cef0 -> parse loops ran
+  (symbolIndex read via LDRB u8, surfaceId u32, count=req+0x1c).
+  Reached 0x8c77278 -> "Cannot find program or program info for
+  programHandle" - iterates program list via PAC'd vtable calls,
+  needs REAL programHandle from loadModel.
+- CONFIRMED: end-to-end emu requires real ANE program object =>
+  only device (or full mach-O loader emu) can complete the chain.
+  anereq_probe loads real model via _ANEClient first - correct
+  design; programHandle will be valid on device.
+- Static chain stands: symbolIndex u8 -> per-buffer records ->
+  slot counter (cap ~0xff) -> memset idx*0x200 / idx*0x1010 writes,
+  no index bound check, identical in 18.7.10.
