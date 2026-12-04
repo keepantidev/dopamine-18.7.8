@@ -4484,3 +4484,32 @@ EXPLOIT: overwrite victim object's ptr-field with &our_surface_data ->
 victim dereferences as object -> fake vtable/fields -> kread/kwrite
 (weightBufs technique). Need: victim in dest's zone at computed offset,
 + confirm [po+0x50] points to surface-controllable memory.
+
+=== SESSION SUMMARY: offline work complete, all remaining = device-bound ===
+STATIC LIMIT REACHED: method-dispatch table uses kernelcache chained
+fixups -> raw func ptrs not visible in segment dumps -> cannot resolve
+user-field->reqctx+0x18 nor method handler statically without full
+fixup decode. phase7 IPA sweep is the practical resolver.
+
+WHAT IS PROVEN (emu on real 18.7.8 kernel code):
+- CVE-2026-43748: prewire 0x8c86bc0 writes 0x10B records past 0x820
+  alloc, no bound -> kalloc.3072 heap overflow. Content = small u32s
+  {surfaceId,symIdx,1,dir} -> infoleak ceiling.
+- Custom idx-bug: parse 0x8c7651c reads reqctx+0x18 UNCHECKED as desc
+  index (proginfo+0x72770+idx*0xc08). record-builder 0x8c73c28 writes
+  0x18B records at dest(=TGT+0xca8)+w20*0x18, w20=desc+0xa50+0xa18+0xbe0.
+  record+0x10 = [po+0x50] = kernel VA of ANE/IOSurface buffer =
+  USER-CONTROLLED content (write fake obj via surface).
+- emu_arbwrite.py: confirmed records land at controlled offsets w/ ptr.
+
+EXPLOIT PLAN (two bugs combine):
+  1. phase7 -> find idx field (procId/f14/f18/f20/totIn/totOut/totInter)
+  2. CVE prewire overflow -> corrupt adjacent kalloc.3072 -> infoleak
+     (SysV m_ts oversized msgrcv) -> leak kernel addrs (dest, victim)
+  3. Spray kalloc.3072 SysV msgs = crafted desc (w20 offset, count)
+  4. Custom bug -> write &surface_data ptr into victim ptr-field
+  5. victim fake-object -> kread/kwrite -> momentarius PPL -> Dopamine
+
+WHEN PHONE RETURNS - run avetest IPA, collect:
+  anereq: p7/p7b lines (which field->panic), ane: sysv leak hits,
+  IOSurfaceGetID range. Then iterate grooming.
