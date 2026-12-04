@@ -4449,3 +4449,19 @@ TWO-BUG SYNTHESIS (the real exploit):
     fake object -> kread/kwrite -> momentarius PPL -> Dopamine.
 Remaining unknowns (all device-iterable): idx field (phase7), desc
 spray landing, TGT zone/victim pick, dest addr leak.
+
+=== desc-spray design notes (kalloc.3072) ===
+desc = 0xc08 bytes at proginfo+0x72770+idx*0xc08. Fields needed:
+  +0xa18 w20(start idx), +0xbe0/+0xbe4 count+flag, +0xa50 w22 selector,
+  +0xa55 bytes, +0xa60 u32s, +0xb60 qwords (record+0x10 payload).
+Spray primitive: SysV msg, msgsz~0xb80 -> struct msg+text ~0xc00 ->
+kalloc.3072, msgtext fully controlled.
+ALIGNMENT PROBLEM: desc stride 0xc08 > obj 0xc00 -> desc base not
+aligned to msg base; field offsets land at varying msg offsets.
+SOLUTION: idx sweep (idx*0xc08 shifts desc addr -> different alignment
+per idx) + many identical msgs -> some (idx,spray) combo aligns a valid
+crafted desc. Alternatively fill msg with period-8 repeated qword for
+a degenerate always-valid desc (w20=count=qword=same V).
+Also desc+0xa28/+0xa38/+0xa48 optional ptrs -> set 0 to skip those
+record slots (cleaner). count w23 keep <= ~21 so +0xb60+i*8 stays
+within sprayed region.
