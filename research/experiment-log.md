@@ -4370,3 +4370,24 @@ ALL device-bound: (1) which ANEReqArgs field -> reqctx+0x18 (phase7),
 (2) IOSurfaceGetID range (printed by ane_sysv_probe), (3) sysv ipc
 sandbox availability, (4) heap adjacency outcomes. IPA with all probes
 (sysv leak + prewire + coreml + phase7) pushed -> GH Actions building.
+
+=== kread/kwrite roadmap (consolidated) ===
+CVE-2026-43748 write = small u32s only -> ceiling is INFOLEAK via
+length-field corruption (sysv m_ts probe built; alt: mach-msg OOL
+descriptor size field - same kalloc.3072 grooming, descriptor lives
+early in kmsg). No clean WRITE primitive from small-u32 heap overflow
+found after exhaustive victim review (pipe/socket/fileproc/inpcb/etc
+all have pointers-in-first-KB -> clobbered to noncanonical -> crash).
+
+WRITE path = custom idx-bug (record-builder 0x8c73c28): writes REAL
+kernel ptrs ([bufobj+0x50]) at 0x18 stride into dest=obj+0xca8 overflow.
+If groomed neighbor has a ptr field -> writes ptr-to-ANE-buffer-object;
+if that buffer content is user-controlled -> fake object -> rw
+(weightBufs-style). Requirements: idx field (phase7), desc+0xa10==1
+grooming at db+0x72770+idx*0xc08, record-dest neighbor grooming,
+bufobj+0x50 -> controlled buffer.
+
+Both paths device-bound. IPA contains: phase7 idx-sweep, ane_prewire
+(corruption detect), ane_sysv (leak), ane_coreml (alt trigger),
+ane_hwx/ane_req (symbolIndex OOB). Next device session: run sweep,
+read anereq/ane logs, iterate grooming based on hits.
