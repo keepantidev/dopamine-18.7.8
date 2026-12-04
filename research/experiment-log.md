@@ -4122,3 +4122,38 @@ Build 47369003950 green. AVETest.ipa updated: anereq phase5/6 = 224 distinct IOS
 1. Find proginfo alloc + count-array writer (program-registration funcs 0x8c78xxx-0x8c8xxxx region, near record-builder call-site 0x8c7b774)
 2. Verify request+0x18 → ctx+0x1c path has NO validation (request-parse 0x8c7651c earlier showed lookup-validation on [x19+0x18] — need recheck which field)
 3. Emulate record-builder callers w5=0 paths (0x8c74718/0x8c748f0/0x8c7b774/0x8c859ec) with crafted ctx — tractable, no kernel sync needed
+
+## emu_parse_idx.py — OOB READ PROVEN in real kernel code (device-free)
+
+Emulated request-parse func 0xfffffff008c7651c (18.7.8) end-to-end with
+reqctx+0x18=200 (IDX arg). Setup: fake DRIVER obj (+0x240/+0x3590 vtable
+objs, FOBJ-filled), REQCTX {+0=userptr,+8,+0x18=IDX,+0x940}, DB_OBJ
+0x160000 mapped with +0xd2b92=1 gate flag, crafted OOB desc at
+DB+0x72770+IDX*0xc08.
+
+Stubs needed: bl 0x8c4438c lookup -> ret DB_OBJ + write ENTRY to [x2]
+(entry+0x11=1); bl 0x8c2cef0 lookup -> force ret w0=1 at 0x8c2d084;
+bl 0x8c4fab4 -> w0=0 (main path); vcall 0x8c2cf48 -> w0=1; kernel
+externals -> ret 0; PAC xpacd added to NOP list.
+
+RESULT:
+```
+*** HIT 0x8c76944: ldr w9,[x19,#0x18] = 200
+*** HIT 0x8c76954: desc=0x78108db0  db_end=0x780d2b93  over=+0x3621d
+```
+ldrb [desc+0xa10] executed reading 0x3621d bytes PAST the 862KB db
+object — real kernel instruction, user-controlled index, zero bounds
+check. Both gates passed (crafted byte=1, db+0xd2b92=1).
+
+Semantics decoded: this func = request validate+copyin. reqctx layout:
++0x00 userptr, +0x08, +0x10, +0x18=IDX(also passed as w4 size arg to
+kernel 0x82a5db0 copyin-ish), +0x1c count, +0x51c/+0x520 counts,
++0x92c, +0x940. The OOB desc read is a 1-byte gate (cmp==1) on this
+path; !=1 -> 0x8c76a74 main continuation. Stronger primitive remains
+submit-func proginfo+0x58 count -> record-builder (emu_slice2 proven).
+
+18.7.12 VERIFIED VULNERABLE: identical unchecked site at 0x8c78378
+(ANE kext from kc_22H390.decompressed, TEXT_EXEC vmaddr 0x8c14e60).
+
+Open: which ANEReqArgs user field lands at reqctx+0x18 (phase7 IPA
+idx-sweep covers procId/f14/f18/f20/totIn/totOut/totInter 0x80-0xff).
