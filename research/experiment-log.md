@@ -4465,3 +4465,22 @@ a degenerate always-valid desc (w20=count=qword=same V).
 Also desc+0xa28/+0xa38/+0xa48 optional ptrs -> set 0 to skip those
 record slots (cleaner). count w23 keep <= ~21 so +0xb60+i*8 stays
 within sprayed region.
+
+=== CORRECTION: w5=1 always -> proginfo-array loop, not desc+0xb60 ===
+Call site 0x8c7316c: mov w5,#1 (hardcoded). So record-builder takes the
+w5!=0 path: w20 = desc+0xa50 + desc+0xa18 + desc+0xbe0 (all 3 desc u32s
+SUM -> controlled start offset), then cbnz w26 -> 0x8c741fc loop.
+REAL write primitive (emu_arbwrite.py confirmed):
+  for i in 0..w26: record at dest + (w20+i)*0x18
+    +0x00 byte+const, +0x08 u32+flags, +0x10 = [po_i + 0x50]  (8-byte)
+  po_i = [proginfo + idx*0x400 + 0x258 + i*8]  (ptr array)
+  [po+0x50] = kernel data ptr of an ANE buffer object.
+For idx=200: ptr-array proginfo+0x32258 is IN-BOUNDS (real ANE buf objs),
+desc proginfo+0x108c70 is OOB (adjacent heap -> sprayable).
+=> primitive = write KERNEL-PTR-TO-ANE-BUFFER at controlled offset
+   dest+w20*0x18+0x10. The ANE buffer is IOSurface-backed -> its kernel
+   content = data we write from userspace via the surface!
+EXPLOIT: overwrite victim object's ptr-field with &our_surface_data ->
+victim dereferences as object -> fake vtable/fields -> kread/kwrite
+(weightBufs technique). Need: victim in dest's zone at computed offset,
++ confirm [po+0x50] points to surface-controllable memory.
