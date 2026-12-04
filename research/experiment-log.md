@@ -3848,3 +3848,64 @@ Open items:
 - Static chain stands: symbolIndex u8 -> per-buffer records ->
   slot counter (cap ~0xff) -> memset idx*0x200 / idx*0x1010 writes,
   no index bound check, identical in 18.7.10.
+
+## Emulation session 3 — slice-level proof + second bug (emu_slice.py, emu_slice2.py, emu_macho.py)
+
+Tooling upgrade: blraa/blrab/braa/brab now patched to real `blr/br xn`
+(encoding 0xd63f0000|rn<<5 / 0xd61f0000|rn<<5) instead of NOP — virtual
+calls actually dispatch; fake vtables with raw addrs work since
+aut*/xpac are NOP'd.
+
+### emu_macho.py — mach-O parser 0x8c9c090 WORKS end-to-end
+- Emulated with real ane_hwx.bin (64KB, magic beefface, 18 cmds).
+- Parser iterated all load commands (61 range-checks, 58 validator
+  calls), called memset/memcpy for real, allocated output array via
+  stubbed 0x8497fc8 -> OUT struct populated (parsed segment table).
+- Caller chain: parser <- func 0x8c5fea4 (x2 sites) <- program-load
+  path; second parser variant 0x8c9c4b0 <- populate() 0x8c5e284.
+
+### Program-load func 0x8c5fea4 identified
+- "Only client: anetest is allowed to create program", "Program
+  buffer not page aligned", "vnode cache read", "Client program
+  size". x1 = ~0xe00-byte client-program struct: +0 ptr (page-aligned
+  buf), +8 size, +0x18 must==0xb2738, +0x190 client id, +0x994/+0xd93.
+- Builds PAC-signed async action (pacia/pacda member ptrs) whose
+  completion = wrapper 0x8c614f4 -> builder 0x8c61550.
+
+### Alloc sizes extracted (OSData param blobs @0x7b62cc8/0x7b62d48)
+- buf2/program-buffer alloc param contains 0x000b2738 (~713KB)
+- memset2 target alloc param contains 0x001fffe0 (~2MB)
+- Counter cap 0xff -> all counter-driven writes land INSIDE these
+  allocs => slot-counter path is NOT the heap OOB (by design sized
+  0xff*stride). Earlier "OOB" hypothesis corrected.
+
+### emu_slice.py — builder inner record loop 0x8c64d78 REAL run
+- Entry mid-function with crafted state; helper 0x8c99308 (record
+  classifier, fully bounds-checked) stubbed -> op 0x3ee.
+- 8 records -> 16 memsets: memset1 dst=BUF2+0x2be8+idx*0x200,
+  memset2 dst=ALLOC2+4+idx*0x1010 (stride confirmed), counter cell
+  incremented per record. Real kernel code, real addresses.
+
+### emu_slice2.py — NEW BUG: record-builder 0x8c73c28 heap overflow
+- Function writes 0x18-byte records to dest[x3]+w20*0x18, w20
+  accumulated from descriptor counts; NO bounds check vs dest size.
+- Index w2 (arg2) selects descriptor at x27+0x72770+w2*0xc08 and
+  count at x27+0x58+w2*4 — NO bounds check on w2 either.
+- Loop2 sources: bytes desc+0xa55, u32s desc+0xa60 (per-program
+  copies of request arrays — likely symbolIndex/surfaceId family).
+- Loop3 sources: ptr array x27+w2*0x400+0x258 -> objs +0x78/+0x50.
+- 5 call sites: 0x8c73170 (w2=[x21+0x1c]), 0x8c74718, 0x8c748f0,
+  0x8c7b774, 0x8c859ec — all in ANE command-build family.
+- DEMO: NLOOP3=0x200, dest=0x400 -> 576 records, max write
+  +0x31f8 past end, 3199 OOB write events, content = request-derived
+  u32s (0xdead00XX markers stand in for surfaceIds).
+- If dest is a fixed-size kernel heap buffer and counts are
+  user-influenced (total_InputBuffers / symbolIndex cardinality) ->
+  controlled-length heap overflow w/ semi-controlled qwords.
+
+### Open
+- dest buffer allocation site/size for each caller (heap vs inline)
+- arg2 (w2) provenance per caller — is it programHandle-derived or
+  direct userspace index?
+- whether desc+0xa55/+0xa60 arrays are raw copies of ANEReqArgs
+  symbolIndex[256]/surfaceId fields (would make content controlled)
