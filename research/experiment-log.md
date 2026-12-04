@@ -4430,3 +4430,22 @@ Grooming: SysV msg msgtext ~0xb80B -> kalloc.3072, fully controlled
 payload -> place crafted desc at +0xa18/+0xbe0/+0xb60 offsets.
 Still need: (1) idx field via phase7, (2) desc spray lands on target,
 (3) dest-neighbor victim. All device-iterable.
+
+=== dest = record-target_obj + 0xca8 ; two-bug synthesis ===
+0x8c7315c: x3 = [ctx+0x1820] + 0xca8 = DEST (inline buffer inside
+record-target obj). Records write forward dest+w20*0x18 -> overflow
+past TGT alloc into same-zone neighbor.
+W20 is u32 -> offset up to ~103GB -> can reach ANY mapped kernel addr
+if delta known. record is 0x18B: +0x00 byte+const3, +0x08 u32+flags,
++0x10 = OUR arbitrary qword (desc+0xb60+i*8).
+=> primitive = "write arbitrary qword at TARGET+0x10, clobber
+   TARGET+0x00/+0x08" at computed offset dest+w20*0x18.
+TWO-BUG SYNTHESIS (the real exploit):
+  CVE-2026-43748 -> infoleak (SysV m_ts / heap OOB read) -> learn
+    kernel heap addrs: dest base, victim object addr.
+  custom idx-bug -> w20=(target-dest)/0x18, desc+0xb60=qword ->
+    write arbitrary qword to exact kernel addr.
+  => arbitrary write -> overwrite IOSurfaceClient/IOSurface ptr ->
+    fake object -> kread/kwrite -> momentarius PPL -> Dopamine.
+Remaining unknowns (all device-iterable): idx field (phase7), desc
+spray landing, TGT zone/victim pick, dest addr leak.
