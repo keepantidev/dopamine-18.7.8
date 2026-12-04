@@ -4391,3 +4391,19 @@ Both paths device-bound. IPA contains: phase7 idx-sweep, ane_prewire
 (corruption detect), ane_sysv (leak), ane_coreml (alt trigger),
 ane_hwx/ane_req (symbolIndex OOB). Next device session: run sweep,
 read anereq/ane logs, iterate grooming based on hits.
+
+=== emu_builder_groom result: w20 = wild -> need desc grooming ===
+Record-builder 0x8c73c28 reached with w2=idx=200, desc read at OOB
+0x78108db0, but start-index w20 = f(desc.a50+a18+be0/be4) = random heap
+garbage -> first record dst = dest + w20*0x18 lands ~64GB away -> panic.
+KEY: desc region db_obj+0x72770+idx*0xc08 for idx=200 is PAST the
+862KB db_obj -> lands in adjacent heap = kalloc.3072 (same zone as
+CVE bug) -> sprayable with controlled content to set a50/a18/be0/be4
+-> w20 becomes controlled small index -> record write lands just past
+dest -> kernel-ptr records corrupt dest-neighbor -> rw path.
+
+Custom-bug full chain: (1) idx field->reqctx+0x18 [phase7],
+(2) kalloc.3072 spray crafts fake desc [a50/a18/be0/be4 -> w20],
+(3) record-builder kernel-ptr overflow into dest-neighbor victim,
+(4) victim ptr-field -> fake object -> kread/kwrite. 3 grooming stages,
+all probabilistic, all need device iteration.
