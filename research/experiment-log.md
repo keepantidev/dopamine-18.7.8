@@ -4221,3 +4221,23 @@ DEVICE PREDICTION: any request reaching this path with idx>=128 and
 uncontrolled neighbor heap -> near-certain panic = bug confirmation.
 Controlled exploit needs groomed ~0xc08B block after db_obj with
 small a50/a18/be0 sum, be4=1, sane counts, fake bufobj ptrs.
+
+## reqctx+0x18 = H11ANEProgramRequestArgsStruct.field_18 (strong conclusion)
+
+Chain traced: async sel2 {ptr,0xA60} -> reqobj -> thunk 0x8c76244 ->
+handler 0x8c76298 -> parse 0x8c7651c -> OOB site 0x8c76944/54.
+Handler emu (emu_handler_idx.py) with REQCTX+0x18=200 reaches the OOB
+ldrb through REAL handler code (493 insns, 2 site hits).
+
+reqctx+0x18 CANNOT be the {ptr,size} input[1]=0xA60: that would make
+every normal request use idx=2656 -> instant OOB -> they don't crash.
+By elimination reqctx+0x18 = field inside the copied args blob =
+field_18@0x18 (u64, calloc'd 0 in weightBufs -> idx 0 -> valid).
+Consistent offsets: +0x10 procedureId, +0x28 total_InputBuffers,
++0x51c/+0x940 inside surfaceId arrays.
+
+Side effect: handler ALSO uses [reqctx+0x18] as copyin size arg to
+0x82a5db0 (type confusion: same u64 = copyin len + table index).
+
+IPA phase7b added: field_18 sweep 0x80-0x200 fine + huge u32
+(0x1000..0xffffffff) - huge idx -> desc read hits unmapped -> panic.
