@@ -3909,3 +3909,46 @@ aut*/xpac are NOP'd.
   direct userspace index?
 - whether desc+0xa55/+0xa60 arrays are raw copies of ANEReqArgs
   symbolIndex[256]/surfaceId fields (would make content controlled)
+
+### 2025-XX — call-site resolved: 0x8c73170 is THE live path (w5=1)
+
+Disasm of caller func 0x8c72ae4 (ctx-driven command builder):
+
+```
+0x8c7315c: ldr x8,[x21,#0x1820]   ; ctx+0x1820 -> record-target object
+0x8c73160: add x3,x8,#0xca8       ; dest = obj+0xca8  (INLINE heap obj buf)
+0x8c73164: ldr w2,[x21,#0x1c]     ; slot index = ctx+0x1c  (unchecked!)
+0x8c7316c: mov w5,#1              ; w5=1 -> sequential-record path
+0x8c73170: bl  0x8c73c28          ; record-builder
+```
+
+ctx (x21) fields: +0x1c slot idx, +0x1820 record-dest obj,
++0x1830 second struct, +0x1838 proginfo (descriptor array owner).
+proginfo layout confirmed: +0x58+slot*4 = record count,
++slot*0x400+0x258 = ptr array, +0x72770+slot*0xc08 = descriptor.
+
+### w5=1 path (0x8c741fc) = the real writer
+
+Per record i in 0..count-1 (count = proginfo+0x58+slot*4):
+```
+dest[i*0x18+0x00] = {flag w8, 3}
+dest[i*0x18+0x08] = flags | 0x2000/0x4000 , [[ptr_i]+0x78]
+dest[i*0x18+0x10] = [[ptr_i]+0x50]   ; full 64-bit kernel pointer!
+```
+ptr_i from proginfo+slot*0x400+0x258+i*8 -> buffer objects.
+
+### emu_slice2.py W5=1 DEMO (real kernel code)
+NLOOP3=0x400 records, dest=0x400 -> writes to +0x6210 past end,
+6144 OOB write events. OOB content includes 8-byte pointer values
+(0x22220000+i stand-ins for [bufobj+0x50]) => heap overflow that
+also leaks kernel pointers into adjacent object / readable dest.
+
+### Primitive summary (best so far)
+- dest = inline buffer at heap_obj+0xca8; count from proginfo
+  descriptor (program-load populated, mach-o influenced)
+- slot idx ctx+0x1c unchecked -> OOB descriptor read -> count/ptrs
+  from adjacent memory -> arbitrary-ish count => large sequential
+  heap overflow, 0x18-stride records containing kernel pointers
+- request-side fields (procedureId/total_InputBuffers) still need
+  binding to ctx+0x1c / count array — next: emulate request-parse
+  0x8c7651c with parser-produced fake program object.
