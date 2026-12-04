@@ -4041,3 +4041,29 @@ mach-o (user-influenced). Caps found are DISPATCH thresholds
 - desc+0xbe0 (record count) = matched-buffer counter `[sp+0xc0]+1` written @0x8c66940 in giant func 0x8c61550 — incremented per type-6 buffer match; bounded by program-declared buffers × request buffer list
 - VSTUB experiment: returning w0=1 from all vcalls → submit func exits @220 insns with kern_return 0xe0000001 — vcall results are status-checked, oracle must return per-vcall semantics (not feasible statically)
 - mut sweep (LC_THREAD field mutation × parser emu) still running in background
+
+## Request-parse validation decoded (0x8c77c38 block in func 0x8c7651c)
+
+- desc table base = progobj+0x72770, stride 0xc08 (umull w23*0xc08) — same table as unchecked ctx+0x1c path
+- Request fields MUST match descriptor: `[req+0x1c]==desc+0x600`, `[req+0x51c]==desc+0xa00` — procedure token match, b.ne → 0xe00002c2
+- Sum check: `[req+0x51c]+[req+0x1c]+flag < 0x100` — **hard cap 255 on combined buffer/symbol space**
+- desc index w23 itself bounded by earlier lookup 0x8c4438c → request-parse is NOT the bug; slot idx reaching submit-func is pre-validated
+- => ctx+0x1c in submit func is a VALIDATED slot; remaining risk is count-vs-capacity only
+
+## weightBufs userspace format (weaponization vector confirmed)
+
+- `H11ANEProgramRequestArgsStruct`: procedureId@0x10, total_InputBuffers@0x28, inputBufferSymbolIndex[256]@0x2c, inputBufferSurfaceId[255], weightsBufferSurfaceId@~0xa48, EventsAddr
+- `setup_ANECMutableProcedureInfo`: userspace fully controls `weight_buffer_size`(u32), `wb_offsets[]`, `opsInfo.op_count`(u32, was 0x8000), `op_offsets[]`, `weightInfo{wi_index,wi_offset,wi_size}` — arbitrary procedure blob via patched mach-o init_section + loadModel
+- op_count=total_size/0x10 unbounded in exploit => kernel-side count fields ARE user-influenced through this path
+
+## Mach-O parser mutation sweep: DEAD END
+
+- 761 u32 mutations across 3 LC_THREAD cmds → parser emu identical (2927 insns, x0=0) every time
+- Parser only walks load commands; thread/procedure contents consumed by program-builder funcs (0x8c5fea4/0x8c61550) which need full object graph — not worth emulating statically
+
+## Verdict on record-overflow (0x8c73c28 dest=obj+0xca8, cap ~135 records)
+
+- Request side capped at 255 total buffers; program side (mach-o procedureInfo) can declare large op/buffer counts via mutable-procedure path
+- Overflow window = counts 136..255 → up to ~2.8KB past ~3.2KB heap object, content includes kernel pointers (w5=1 path)
+- 18.7.10 identical code → live on 18.7.8; fix only in 27.x
+- Remaining unknown: exact count field in procedureInfo that maps to proginfo+0x58/desc+0xbe0 — needs either program-builder emu (heavy) or device test with crafted procedureInfo (op_count sweep)
