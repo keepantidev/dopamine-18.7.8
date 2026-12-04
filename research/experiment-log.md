@@ -4099,3 +4099,26 @@ Fixed sequentially: zone_require_ro panic (stubbed func), printf-family infinite
 ## IPA v3 ready
 
 Build 47369003950 green. AVETest.ipa updated: anereq phase5/6 = 224 distinct IOSurfaces, input/output buffer counts 64→224 with unique surfaceId+symbolIndex, procedureId 0-3 — direct count-vs-capacity (~135 records) test for record-overflow.
+
+## memset-path closure + GLOBAL desc-table discovery (device-free session)
+
+### memset site 0x8c64624 — CLOSED, not exploitable
+- `memset([sp+0xe8] + counter*0x200, 0, 0x200)` where base = bigobj+0x324f4, counter = obj+0x522f4
+- Range check at 0x8c64604-20 validates a POINTER range ([x29-0xd0]..+0x200 vs bounds), NOT the index — but index is separately capped
+- Counter obj+0x522f4: zeroed at init, `++` at 0x8c648d4/0x8c64eb0, `cmp w8,#0xff; b.lo` → HARD CAP 0xff, exit→log→tail at 0x8c65238 (prints "0xff", jumps 0x8c67334). Max index used = 0xfe
+- ×0x1010 chain (0x8c6467c): base = alloc_result+0xffff4, stride 0x1010, same counter cap → max end ≈ alloc+0x1ff1d4 vs alloc 0x1fffe0 → INSIDE by ~0xE0C. Dead end unless alloc size < assumed — alloc via thunk 0x84979b4 (reads [x0+0x28]&0x10 → w1=4|0x8004 → tail 0x7e684ec, likely IOMemoryDescriptor-ish, size semantics unverified)
+
+### Descriptor table is GLOBAL, not per-program heap
+- Pattern everywhere: `mov w,#0x2770; movk #7,lsl#16` (=0x72770) + `mov w,#0xc08` stride + `ldr xN,[x28]` global base
+- e.g. 0x8c2fc00: `desc = [x28] + 0x72770 + idx*0xc08`, reads `ldrb [desc+0xa10]`, `ldr w2,[desc+0xbe8]`
+- Table size: next global field at +0xd2b93 (flag byte) → (0xd2b93-0x72770)/0xc08 = 128.0 → EXACTLY 128 descriptors
+- Slot index w2 (=ctx+0x1c ← request+0x18) used UNCHECKED → idx≥128 reads past global table into adjacent __DATA globals → count/ptrs = global data → feeds record-builder heap overflow. Exploit story: OOB global read → uncontrolled-but-nonzero count → heap overflow w/ semi-controlled content
+
+### proginfo+0x58 count array — writer still unfound
+- Read site (submit-func): `x23=proginfo+0x58; ldr w8,[x23,slot*4]` no bounds check
+- Store-pattern hunts (uxtw#2 indexed, +0x58 fixed offset, big-size allocs) all missed — writer likely uses precomputed base+idx*4 pointer. proginfo alloc size >0x73000 (inline desc table at +0x72770) — alloc constant not found via movk scan (probably computed)
+
+### Next device-free steps ranked
+1. Find proginfo alloc + count-array writer (program-registration funcs 0x8c78xxx-0x8c8xxxx region, near record-builder call-site 0x8c7b774)
+2. Verify request+0x18 → ctx+0x1c path has NO validation (request-parse 0x8c7651c earlier showed lookup-validation on [x19+0x18] — need recheck which field)
+3. Emulate record-builder callers w5=0 paths (0x8c74718/0x8c748f0/0x8c7b774/0x8c859ec) with crafted ctx — tractable, no kernel sync needed
