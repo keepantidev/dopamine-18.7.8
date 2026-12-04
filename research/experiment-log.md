@@ -4031,3 +4031,13 @@ mach-o (user-influenced). Caps found are DISPATCH thresholds
 - Confirm load-time accepts count>135 (dispatch caps are not hard)
 - Groom: object is ~6.5KB kalloc -> overflow hits adjacent
   kalloc.16k neighbor; records contain kernel ptrs = leak+corrupt
+
+## Session cont. — submit-func loop structure decoded (0x8c77e60)
+
+- `ctx+0x1c` (unchecked slot index → desc+0x72770 OOB) is set at `0x8c78524` from `[sp+0x130]` = **x9**
+- `x9 = [x20+0x18]` — u32 field of internal request/params object (x1 arg), loaded at `0x8c77f50`, `mov x9,x11` @0x8c77f68
+- Used DIRECTLY as index: `ldr w8,[x26+0x58 + x9*4]` @0x8c77f98 — **no cmp/bounds-check between load and use** in submit func; validation (if any) is upstream in request-parse 0x8c7651c
+- Per-slot buffer count = proginfo+0x58+slot*4; inner loop x20 over buffers calls validate funcs 0x8c180fc/0x8c18678/0x8c17548
+- desc+0xbe0 (record count) = matched-buffer counter `[sp+0xc0]+1` written @0x8c66940 in giant func 0x8c61550 — incremented per type-6 buffer match; bounded by program-declared buffers × request buffer list
+- VSTUB experiment: returning w0=1 from all vcalls → submit func exits @220 insns with kern_return 0xe0000001 — vcall results are status-checked, oracle must return per-vcall semantics (not feasible statically)
+- mut sweep (LC_THREAD field mutation × parser emu) still running in background
