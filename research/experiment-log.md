@@ -4338,3 +4338,35 @@ to push for rw after device leak result.
 
 surf ID diagnostic added to ane_sysv_probe (prints IOSurfaceGetID for
 inputs 0-3,192-194,200 -> reveals ID range -> predicts m_ts value).
+
+=== call-chain + capacity resolution (custom idx-bug) ===
+Orchestrator 0x8c76298 calls parse 0x8c7651c then (gated) submit
+0x8c77e60. Wrapper 0x8c76244 pulls reqctx from [obj+0x30]; reached via
+vtable/blraa (IOKit selector dispatch) - no static caller, field mapping
+must be done on device (phase7 IPA already sweeps it).
+
+reqctx+0x18 usage decoded: read as w2 arg to func 0x82a5db0 at
+0x8c76300 (pre-parse), then as idx inside parse (0x8c76944
+ldr w9,[x19,#0x18] -> desc=obj+0x72770+idx*0xc08, reads desc+0xa10),
+then ctx+0x1c -> record-builder w2. ONE u32 field, triple duty.
+
+CAPACITY RESOLVED: db+0x72768 is NOT a bounds limit for idx on the
+main path - it is the ENTRY COUNT used by func 0x8c8a6ac to copyin
+0x200B/entry into the desc table (populate path). Parse func uses RAW
+idx*0xc08; the only de-facto gates are data flags: desc+0xa10==1 and
+obj+0xd2b92==1 (on flag[+0x11]==1 path, which then errors 0xe00002c2).
+So idx>=128 is NOT hard-blocked by capacity - OOB read proceeds;
+success depends on groomed memory at db+0x72770+idx*0xc08 satisfying
+flag bytes. Custom bug viable pending: idx field identity + desc-region
+grooming + record-dest grooming.
+
+IOSurfaceClient/IOSurfaceRootUserClient = kalloc.512 zone (P0 writeup)
+-> NOT adjacent to our kalloc.3072 overflow -> direct pIOSurface hijack
+impossible via CVE bug; needs arbitrary/far write (custom bug's
+kernel-ptr records are the candidate, or a second bug).
+
+STATUS: both bugs' mechanics proven offline. Remaining unknowns are
+ALL device-bound: (1) which ANEReqArgs field -> reqctx+0x18 (phase7),
+(2) IOSurfaceGetID range (printed by ane_sysv_probe), (3) sysv ipc
+sandbox availability, (4) heap adjacency outcomes. IPA with all probes
+(sysv leak + prewire + coreml + phase7) pushed -> GH Actions building.
