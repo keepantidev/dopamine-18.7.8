@@ -4241,3 +4241,37 @@ Side effect: handler ALSO uses [reqctx+0x18] as copyin size arg to
 
 IPA phase7b added: field_18 sweep 0x80-0x200 fine + huge u32
 (0x1000..0xffffffff) - huge idx -> desc read hits unmapped -> panic.
+
+## CVE-2026-43748 VERIFIED in 18.7.8 binary + emulated end-to-end (2025-12-04)
+
+Public bug (vschko/CaseStudies, CVSS 9.8): ANE_ProgramCheckandPrewireBuffers_gated
+writes one 0x10 record per IOSurface into a lazy 0x820 alloc (0x80 entries),
+NO bounds check in loops; real check (bufferCount<0x80) runs LATER in
+ANE_MemoryMapRequest_gated. Sandbox-reachable via H11ANEInDirectPathClient,
+no entitlements. Fixed iOS 26.6 / 18.7.10 -> LIVE on 18.7.8, DEAD on 18.7.12.
+
+Binary verification (ane_segs/TEXT_EXEC.bin):
+- func = 0xfffffff008c86bc0; loops at 0x8c86c78 (inputs, count=[req+0x1c]),
+  0x8c86d10 (outputs, [req+0x51c]), weights [req+0x92c]
+- record write: x19+w25*0x10 -> {surfaceId u32, symbolIndex u32, d8={1,1}}
+- dedup gate 0x8c19958 (same {sid,symidx,type} -> skip); ret 0 = write
+- late check: 0x8c86ed4 does ldr [req+0x810]; cmp #0x80; b.hi -> error
+- 18.7.12 diff: 'cmp w25,#0x80; b.hs' ADDED inside each loop = the fix
+
+Emulation proof (kernelcache_diff/emu_prewire.py, Unicorn, real kext code):
+- req counts: 200 inputs -> alloc stub 0x820 -> 210 OOB writes, last off
+  0xc78 (over by 0x458); records = {sid=0x1082+, symidx, 1, 1} exactly
+  matching writeup layout. Function returns clean; corruption precedes
+  the (stubbed) late check.
+
+IPA status: avetest already contains ane_prewire_probe (raw MIL path) +
+ane_coreml_probe (CoreML 254-input addchain) + model assets bundled
+(c40d01a, in IPA build). phase7b (custom idx bug) local-only -> push+build.
+
+Primitive notes: overflow content = {surfaceId, symidx<=0xff, 1, dir} -
+small u32s, good for smashing counts/sizes/flags of adjacent kalloc.3072
+object, weak for pointers. vschko groom: drain+spray mach-msg pairs
+(payload 0xb80 -> same zone), free holes, trigger, scan victims.
+Next: turn corruption into kread/kwrite (victim object choice), then
+momentarius PPL (Dopamine 3.0.13, runtime patchfind - no per-version
+offsets needed) -> gPrimitives.physwritebuf.
