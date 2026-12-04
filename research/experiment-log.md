@@ -4316,3 +4316,25 @@ corruption -> write (none found yet), (b) chain infoleak + second bug,
 or (c) custom idx-bug which writes KERNEL POINTERS ([bufobj+0x50]) -
 potentially better but needs phase7 field + grooming. Revisit after
 sysv probe result.
+
+=== weightBufs escalation technique (0x36/simo36, iOS15 ANE r/w) ===
+Reference: github.com/0x36/weightBufs + attacking_ane_poc2022.pdf
+Gold-standard ANE->rw path:
+1. leak MUTK/PROG/IOSurfaceRoot/IOSurfaceClient addrs
+2. OOB write overwrites IOSurfaceClient->pIOSurface -> fake IOSurface
+   whose SharedRO/RW ptrs point at arbitrary kernel mem (IOSurface
+   external methods do NOT validate SharedRO/RW -> kread/kwrite)
+3. stabilize via legit IOSurface IOKit methods
+
+IMPLICATION for our bugs: we need an ARBITRARY WRITE (kernel ptr value)
+to hijack pIOSurface. CVE-2026-43748 writes only small u32s -> CANNOT
+forge the fake-IOSurface pointer directly -> gives infoleak only.
+Custom idx-bug record-builder writes REAL kernel ptrs ([bufobj+0x50])
+at 0x18 stride -> potentially can write a valid ptr IF aimed at
+IOSurfaceClient->pIOSurface. But: (a) needs idx field (phase7 TBD),
+(b) content is ptr-to-ANE-object not arbitrary addr, (c) needs
+IOSurfaceClient groomed adjacent to record dest. Reassess which bug
+to push for rw after device leak result.
+
+surf ID diagnostic added to ane_sysv_probe (prints IOSurfaceGetID for
+inputs 0-3,192-194,200 -> reveals ID range -> predicts m_ts value).

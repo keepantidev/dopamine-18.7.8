@@ -5013,6 +5013,8 @@ static void ane_sysv_probe(void)
         for (uint32_t i = 0; i < ANE_IN_COUNT; i++) {
             IOSurfaceRef s = ane_make_surface(ANE_IN_SURF, (uint8_t)(0x41 + (i & 0xf)));
             if (!s) break;
+            if (i < 4 || i == 192 || i == 193 || i == 194 || i == 200)
+                printf("[i] ane: sysv surf[%u] id=0x%x\n", i, IOSurfaceGetID(s));
             [inputs addObject:[surf_cls objectWithIOSurface:s]];
             [iidx addObject:@(i)];
         }
