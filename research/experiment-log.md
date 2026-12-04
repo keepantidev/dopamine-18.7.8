@@ -4202,3 +4202,22 @@ VERDICT: user-influenced u32 slot index -> OOB kernel read ->
 count-driven heap overflow with kernel-ptr content. Live on
 18.7.8/18.7.10/18.7.12. Remaining: user-field mapping (phase7 IPA)
 + heap grooming.
+
+## Record-write loop decoded + groom sweep (emu_builder_groom.py)
+
+Loop 0x8c74224-0x8c742e0 in record-builder 0x8c73c28:
+- w26 = [proginfo+0x58+idx*4] iterations
+- w20_start = (desc+0xa50 + desc+0xa18 + (desc+0xbe4==1?desc+0xbe0:0)) & 0xffffffff
+- each iter: 0x18-byte record at dest + w20*0x18; content includes
+  [bufobj+0x78] and [bufobj+0x50] (kernel ptrs); bufobj from
+  proginfo+idx*0x400+0x258+i*8
+- 60-seed groom sweep with random kernel-ish OOB desc: record-builder
+  reached EVERY time (w2=0xc8), loop ran w26=32 iters, but w20_start
+  random ~2^31 -> first write at dest+w20*0x18 = up to ~64GB away
+  (e.g. dst=0x100b479f40). Emu auto-maps so silent; on hardware =
+  instant data-abort panic.
+
+DEVICE PREDICTION: any request reaching this path with idx>=128 and
+uncontrolled neighbor heap -> near-certain panic = bug confirmation.
+Controlled exploit needs groomed ~0xc08B block after db_obj with
+small a50/a18/be0 sum, be4=1, sane counts, fake bufobj ptrs.
