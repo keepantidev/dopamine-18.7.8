@@ -3992,3 +3992,42 @@ objects -> semi-user-controlled (via crafted mach-o program).
   unchecked in 18.7.8 AND 18.7.10, fix only in 27.2
 - Next: either (a) dest obj alloc size for +0xca8/+0x38 buffers,
   or (b) device test of anereq probe
+
+### 2025-XX — DEST CAPACITY FOUND: heap overflow CONFIRMED plausible
+
+emu_builder2.py emulates func 0x8c72ae4 end-to-end with crafted
+ctx+proginfo -> reaches bl 0x8c73c28 with REAL args:
+  x0=progobj x1=proginfo w2=slot(=ctx+0x1c) x3=ctx+0x1820_obj+0xca8
+  w5=1 -> record-builder writes count*0x18 bytes at obj+0xca8
+
+Allocation sites (2 flavors, both ~0xca8 record capacity):
+- 0x8c7a5ec: csel w20 = 0xc60|0xca8 -> ctx+0x1828 (capacity field)
+- 0x8c83be8: w8=0xca8 -> ctx+0x1828
+Record capacity = 0xca8/0x18 = 135 records (0xc60 -> 132)
+
+Reader 0x8c71e30 passes obj+capacity to helper (bounds-aware path),
+but record-builder call sites do NOT check count vs capacity.
+
+Count per slot = proginfo+0x58[slot] = procedure buffer count from
+mach-o (user-influenced). Caps found are DISPATCH thresholds
+(<=0x3f / <=0x8f route to different handlers), NOT hard limits.
+
+=> If a crafted ANE mach-o declares >135 buffers for a procedure:
+   record-builder writes (N-135)*0x18 bytes PAST the ~6.5KB kernel
+   object -> heap overflow, content = 0x18B records containing
+   kernel pointers [bufobj+0x50] + flag fields.
+   N=143 -> +192B; N=255 -> +~2.8KB past object.
+
+### emu_builder2.py results
+- NLOOP3=0x40: 2156 insns, records written at TGT+0xca8 confirmed
+  (dump shows 0x18-stride records w/ 0x1111/0x2222 marker fields)
+- NLOOP3=0x200: 15596 insns, full loop, no bounds stop
+- Gate to reach call: ctx+8 needs bit2|bit0 (flags=0x5)
+
+### Remaining for weaponization
+- Find mach-o field controlling per-procedure buffer count
+  (ZinComputeProgram format / section table) -> craft ane_hwx
+  variant with >135 buffers
+- Confirm load-time accepts count>135 (dispatch caps are not hard)
+- Groom: object is ~6.5KB kalloc -> overflow hits adjacent
+  kalloc.16k neighbor; records contain kernel ptrs = leak+corrupt
