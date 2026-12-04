@@ -3952,3 +3952,43 @@ also leaks kernel pointers into adjacent object / readable dest.
 - request-side fields (procedureId/total_InputBuffers) still need
   binding to ctx+0x1c / count array — next: emulate request-parse
   0x8c7651c with parser-produced fake program object.
+
+### 2025-XX — request->descriptor provenance RESOLVED (static)
+
+Writers of desc fields found inside giant builder func 0x8c61550:
+- 0x8c66b98: str w9,[desc+0xbe0]  (record count = [sp+0x48])
+- 0x8c66cdc: strb 1,[desc+0xbe4]  (enable flag, after validation)
+- 0x8c66b7c/0x8c66b8c: fill loop writes desc+0xa60[i*4] (u32) and
+  desc+0xa55[i] (byte) per buffer object (type==6), i=[sp+0xc0]++
+- Loop bound = program-declared buffer count [procobj+0x14]
+- Caps found in same func: cmp #0xff (total bufs), #0x3f, #0x8f
+  (per-type?) — Apple DID bound counts; exact cap semantics TBD
+
+All 5 record-builder call sites mapped:
+- 0x8c73170 w5=1: dest=[ctx+0x1820]+0xca8, w2=ctx+0x1c (slot, bounded)
+- 0x8c74718 w5=0: dest=[sp+0x60]+0x38, w2=[sp+0xd0]
+- 0x8c748f0 w5=0: dest=x12+0x38 (big obj +0xc38/+0xc40 fields)
+- 0x8c7b774 w5=0: dest=[sp+0x88]+0xca8, w2=[sp+0x130]
+- 0x8c859ec w5=0: dest=[sp+0x218]+0xca8, w2=[sp+0x1d0]
+
+w5=0 path record content = desc+0xa55 bytes + desc+0xa60 u32s =
+per-buffer symbolIndex/surfaceId extracted from program buffer
+objects -> semi-user-controlled (via crafted mach-o program).
+
+### emu_parse2.py — request-parse 0x8c7651c partial emulation
+- STUB mechanism added (ret-w0 + optional out-param write at x2)
+- Stubs so far: 0x8c4fab4->0, 0x8c2cef0->(1,X27),
+  0x8c4438c->(X27,X27) [proc lookup], 0x8c1c838->0
+- Progress: 318 insns deep into func, died at [sp+0x48]==0 gate
+  (0x8c76ea4) — needs ctx-build out-param faked
+- KEY: [x19+0x18] (request field) indexes desc array x0x0xc08 BUT
+  only AFTER 0x8c4438c lookup validates it -> bounded, not the bug
+
+### Assessment
+- Record-builder OOB write: REAL, emulated, but count is capped
+  (0xff/0x3f/0x8f) and slot index bounded -> exploitability
+  depends on dest capacity vs max count (still unknown)
+- PRIMARY bug remains memset 0x8c64624 symbolIndex*0x200 —
+  unchecked in 18.7.8 AND 18.7.10, fix only in 27.2
+- Next: either (a) dest obj alloc size for +0xca8/+0x38 buffers,
+  or (b) device test of anereq probe
