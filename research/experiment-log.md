@@ -4157,3 +4157,28 @@ submit-func proginfo+0x58 count -> record-builder (emu_slice2 proven).
 
 Open: which ANEReqArgs user field lands at reqctx+0x18 (phase7 IPA
 idx-sweep covers procId/f14/f18/f20/totIn/totOut/totInter 0x80-0xff).
+
+## Boundary math + dispatcher decode (emu_parse_idx follow-up)
+
+- desc table: DB+0x72770, stride 0xc08, exactly 128 slots before object
+  end flag @+0xd2b93. idx>=128 -> desc fields (+0xa10 etc.) read PAST
+  object end. idx=255 -> ~0x5EB85 (~388KB) OOB. Request cap 0x100 covers it.
+- OOB read at 0x8c76944-54 is GATED: only on branch entry+0x11==1
+  (b.ne skips to main path). The UNGATED uses of same idx:
+  * submit-func 0x8c77e60: proginfo+0x58+idx*4 count, NO check
+  * record-builder callers: desc idx w2, NO check (emu_slice2 proven)
+- Func 0x8c7c138 = request dispatcher/builder: reads arg1+0x18 -> w28 ->
+  x26 -> `ldr w8,[x19,w26,uxtw#2]` @0x8c7c260 (ANOTHER unchecked index
+  into driver u32 array) + arg1+0x940 flag + calls kernel 0x82a5db0.
+  arg1 = reqctx-like object; +0x940 confirmed real field.
+- reqctx+0x18 likely = verbatim user field_18 (u64@0x18 in
+  H11ANEProgramRequestArgsStruct) or computed size — phase7 IPA
+  sweeps f18/f20/totIn/totOut/totInter @0x80-0xff to identify.
+
+## Session verdict (all device-free)
+
+PROVEN: user-influenced u32 index -> OOB kernel read up to ~388KB past
+862KB db object (emu, real code, 18.7.8); identical site live on
+18.7.12; downstream record-builder heap overflow primitive emulated
+(count x 0x18 into ~135-cap dest, kernel-ptr content). Remaining:
+field mapping (device sweep) + heap grooming for controlled desc.
