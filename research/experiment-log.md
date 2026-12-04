@@ -4084,3 +4084,18 @@ Kernel mapping: extracted com.apple.kernel segs from kc_1878_xs.decompressed (ke
 Wall: emulation runs 8M insns of REAL kernel code, reaches kernel thread/trace paths (mrs tpidr_el1, wfe halt loops, panic gates on global flags) — needs scheduler/locks/thread state = infeasible statically. One bad insn 0xe7ffdeff (GCS/MTE-class, Unicorn lacks) NOP'd.
 
 Verdict: end-to-end loadModel emulation proven feasible mechanically but blocked by kernel synchronization semantics — NOT by our target logic. The ANE-side logic (parse→build→submit→record-builder) remains the tractable emulation surface; count-vs-capacity question still needs either program-builder object graph or device test.
+
+## emu_load wall series (program-load path) — documented
+
+Fixed sequentially: zone_require_ro panic (stubbed func), printf-family infinite loop (stubbed 0x85e9688/0x85e96bc/0x85e9704 — vsnprintf core w/ format-spec hash table), lock-acquire spin (ldxr+wfe loop, stubbed 0x7e70df0 → ret). Each stub creates semantic debt: callers expect out-params/lock-state the stub doesn't set → retry loops elsewhere. Confirmed wall class = thread/lock/scheduler semantics — needs real concurrency model, not more stubs. Diminishing returns; ANE-internal funcs remain the tractable surface.
+
+## GitHub emulator survey
+
+- jprx/qemu-sptm + darwin-vm: full XNU boot on QEMU, any kernelcache — but Apple Silicon/SPTM only, t8020 unsupported
+- alephsecurity/xnu-qemu-arm64: iOS 12.1 iPhone X — too old
+- TrungNguyen1909/qemu-t8030: iPhone 11 iOS 14, archived — closest hw class, still wrong iOS
+- No public iOS 18.x + A12 emulator exists
+
+## IPA v3 ready
+
+Build 47369003950 green. AVETest.ipa updated: anereq phase5/6 = 224 distinct IOSurfaces, input/output buffer counts 64→224 with unique surfaceId+symbolIndex, procedureId 0-3 — direct count-vs-capacity (~135 records) test for record-overflow.
