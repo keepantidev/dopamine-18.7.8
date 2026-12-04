@@ -4407,3 +4407,26 @@ Custom-bug full chain: (1) idx field->reqctx+0x18 [phase7],
 (3) record-builder kernel-ptr overflow into dest-neighbor victim,
 (4) victim ptr-field -> fake object -> kread/kwrite. 3 grooming stages,
 all probabilistic, all need device iteration.
+
+=== BREAKTHROUGH: custom idx-bug = controlled arbitrary-qword heap write ===
+Disasm record-builder 0x8c73c28 fully. desc = proginfo+0x72770+idx*0xc08
+(x19). Key fields (ALL attacker-controllable if desc region sprayed):
+  desc+0xa18 (w20) = START record index -> dest+w20*0x18 = controlled offset
+  desc+0xbe0 (w21) = base index (if desc+0xbe4==1)
+  desc+0xa50 (w22) = path selector (0 skips main loop)
+  desc+0xa55+i = bytes -> record+0x00 low byte
+  desc+0xa60+i*4 = u32 -> record+0x08
+  desc+0xb60+i*8 = QWORD -> record+0x10  *** ARBITRARY 8 BYTES ***
+Main loop 0x8c740c4: for w23 iters, x19=dest+w20*0x18 (w20++ each),
+  writes 0x18-byte record; +0x10 = [desc+0xb60+i*8] = OUR qword.
+dest = x3 arg = record-target obj buffer (ctx+0x1820 -> TGT+0xca8).
+=> If we spray a controlled 0xc08 block at the OOB-desc address
+   (kalloc.3072, same zone as CVE bug), we get:
+   CONTROLLED-OFFSET write of ARBITRARY QWORDS (kernel ptrs / fake obj).
+   This is a near-arbitrary-write primitive -> direct path to kread/kwrite
+   via fake IOSurface / weightBufs technique. FAR stronger than CVE bug
+   (which only writes small u32s).
+Grooming: SysV msg msgtext ~0xb80B -> kalloc.3072, fully controlled
+payload -> place crafted desc at +0xa18/+0xbe0/+0xb60 offsets.
+Still need: (1) idx field via phase7, (2) desc spray lands on target,
+(3) dest-neighbor victim. All device-iterable.
