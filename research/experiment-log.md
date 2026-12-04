@@ -4067,3 +4067,20 @@ mach-o (user-influenced). Caps found are DISPATCH thresholds
 - Overflow window = counts 136..255 → up to ~2.8KB past ~3.2KB heap object, content includes kernel pointers (w5=1 path)
 - 18.7.10 identical code → live on 18.7.8; fix only in 27.x
 - Remaining unknown: exact count field in procedureInfo that maps to proginfo+0x58/desc+0xbe0 — needs either program-builder emu (heavy) or device test with crafted procedureInfo (op_count sweep)
+
+## emu_load.py — program-load func 0x8c5fea4 emulation (BREAKTHROUGH + wall)
+
+Setup that works:
+- Fake client obj: +0xe7=0 (main path), +0x35c8=1 (align trivially), +0x35e8=~0 (min-size pass), +0x240→fake vtable obj
+- Custom vcall stub @0x67200000 for vtable slot +0xe8: w0=0 + writes OUTOBJ to [x2] (out-param)
+- params: +0x18 MUST ==0xb2738 (program image size magic), +0x190=id
+- STUBS for external copyin: 0x7fe34dc → w0=0, [x2]=PROGBUF (real ane_hwx.bin bytes)
+
+Progress chain achieved:
+0x8c5fea4 → vcall(client+0x240).slot+0xe8 → 0x8c5f41c → copyin stub → 0x8c5f228 (alloc 0x1c8 progobj) → bl 0x8011b48 → **REAL kernel code**
+
+Kernel mapping: extracted com.apple.kernel segs from kc_1878_xs.decompressed (kern_segs.json), TEXT_EXEC 8MB pre-patched PAC/LSE → kern_texec_patched.bin (73421 insns). All external bl targets (0x8011b48, 0x7fe34dc, 0x8548844, 0x8497fc8...) resolved to com.apple.kernel.
+
+Wall: emulation runs 8M insns of REAL kernel code, reaches kernel thread/trace paths (mrs tpidr_el1, wfe halt loops, panic gates on global flags) — needs scheduler/locks/thread state = infeasible statically. One bad insn 0xe7ffdeff (GCS/MTE-class, Unicorn lacks) NOP'd.
+
+Verdict: end-to-end loadModel emulation proven feasible mechanically but blocked by kernel synchronization semantics — NOT by our target logic. The ANE-side logic (parse→build→submit→record-builder) remains the tractable emulation surface; count-vs-capacity question still needs either program-builder object graph or device test.
