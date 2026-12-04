@@ -4275,3 +4275,44 @@ object, weak for pointers. vschko groom: drain+spray mach-msg pairs
 Next: turn corruption into kread/kwrite (victim object choice), then
 momentarius PPL (Dopamine 3.0.13, runtime patchfind - no per-version
 offsets needed) -> gPrimitives.physwritebuf.
+
+=== 2025 session cont: write-primitive analysis + sysv infoleak probe ===
+
+Write-content decode (3 loops of prewire 0x8c86bc0, 18.7.8 disasm):
+- inputs loop (count=[req+0x1c]): rec = {surfaceId u32 @req+0x20+i*4,
+  symIdx u8 @req+0x41c+i, d8={1,1}}; dedup via 0x8c19958 (invalid sid/sym
+  -> tbnz skips write, so surfaceId MUST be a real IOSurface ID)
+- outputs loop (count=[req+0x51c]): same layout, w3=2, d8=const
+- weights: single rec {count, d0const, 8}
+- alloc 0x820 in kalloc.3072 (chunk 0xc00); entries>=0xc0 cross into
+  NEIGHBOR chunk; max ~0x3f0 bytes into neighbor first KB
+
+CONSTRAINT: written values are SMALL - surfaceId=valid IOSurface ID
+(sequential int), symIdx<=0xff, consts {1,1}/{?,8}. Cannot forge kernel
+pointers (high dword <=0xff -> noncanonical). Pointer fields in the
+overwritten region get clobbered to garbage -> crash, not exploitable.
+
+REALISTIC PRIMITIVE = length/size-field corruption -> OOB read.
+Chosen victim: SysV struct msg {msg_next@0, m_type@8, m_ts u16@~0x10,
+data[]}. Allocated via kalloc sized by msgsz -> kalloc.3072 with
+msgsz~0xb00. m_ts controls msgrcv copy length; inflate -> kernel copies
+OOB heap into user buf = infoleak (kASLR + heap ptrs). msg_next clobber
+is deferred-crash only (never touch queue again after leak).
+
+Built ane_sysv_probe (avetest/Sources/main.m):
+- drain 256 sysv queues (fill zone gaps), 384 victim queues x2 msgs
+  (A,B adjacent); msgrcv A -> hole before live B
+- reuse ANE model+request (254 inputs) -> doEvaluateDirectWithModel x40
+- scan: msgrcv B into 64KB buf; ret>0xb00 => m_ts inflated => LEAK,
+  dump kptr candidates; ret<0xb00 => corruption landed (shrunk)
+- SYS_msgget=259 msgsnd=260 msgrcv=261 via syscall() (no sys/msg.h on iOS)
+
+Open: IOSurface ID range (m_ts gets high/low16 of a surfaceId - need
+low16>0xb00 for leak); sysv ipc sandbox availability; exact struct msg
+layout/label offset. All device-answerable.
+
+WRITE primitive still unsolved: needs either (a) victim where small-u32
+corruption -> write (none found yet), (b) chain infoleak + second bug,
+or (c) custom idx-bug which writes KERNEL POINTERS ([bufobj+0x50]) -
+potentially better but needs phase7 field + grooming. Revisit after
+sysv probe result.
