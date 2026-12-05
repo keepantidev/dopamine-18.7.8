@@ -4584,3 +4584,69 @@ krw uses a CORRUPTED IOSurface (krw.surface_id) + shared mem page
 Our ANE bug writes kernel-VA-of-our-IOSurface-data into a victim ptr
 field -> fake/corrupted IOSurface -> same technique -> kread/kwrite.
 All reference code present in repo (weightBufs/exploit/*.c,h,m).
+
+================================================================================
+## SESSION: CVE-2026-28819 (Skywalk/Wi-Fi) — NEW PRIMARY LEAD (offline RE)
+================================================================================
+
+### Discovery — verified against Apple/NVD (not AI-slop)
+- CVE-2026-28819 = REAL Apple kernel OOB write, "Wi-Fi" component.
+  Fixed in iOS **18.7.9** -> we are on **18.7.8 = VULNERABLE**.
+  Apple wording: "An app may be able to execute arbitrary code with
+  KERNEL PRIVILEGES." Affected-device list explicitly includes
+  **iPhone XS / XS Max / XR** (our A12 target).
+- CVE-2026-28943 = REAL but WEAK: IOHIDFamily *logging* issue -> KASLR /
+  kernel-memory-layout info leak only (CWE-532). Good KASLR-leak stage,
+  NOT a memory-corruption primitive.
+
+### Why this may beat the ANE bug
+- ANE CVE-2026-43748: heap OOB write of *kernel pointers* (record+0x10 =
+  [po+0x50] = IOSurface-data VA). Needs precise heap grooming; write
+  content is a pointer, not arbitrary data.
+- CVE-2026-28819: packet_copy offset/len bounds-check missing -> heap
+  overflow with (likely) *controlled packet data*. Direct kernel OOB
+  write -> "kernel privileges" per Apple = cleaner primitive class.
+- Both need the SAME device-side heap-grooming iteration to reach
+  kread/kwrite; neither completes offline.
+
+### RE status (kernelcache_diff, all local)
+- packet_copy candidates are in MAIN kernel __TEXT_EXEC (base
+  0xfffffff007e08000), NOT the IOSkywalkFamily kext:
+    pkt_copy#1  0xfffffff0084531b4   (segfile off 0x64b1b4)
+    pkt_copy#2  0xfffffff008451e0c   (segfile off 0x649e0c)
+    flow_rx_agg 0xfffffff00842dfa8   (segfile off 0x625fa8)
+  (from 18.7.8-exploit/Exploit/Skywalk/SkywalkExploit.h — addresses VALID,
+   confirmed inside kern __TEXT_EXEC range.)
+- Functions are PAC/vtable-heavy (blr x8 + movk PAC diversifiers).
+  Called helpers: 0x7e6e244 & 0x7e6d494 both read [x1+0x430] = packet
+  length/data-size field -> likely the bounds-check site region.
+- IOSkywalkFamily kext 18.7.8->18.7.10: size +20B (286780->286800) BUT
+  kext_fn_diff shows only relocation noise (1887=1887 funcs, identical
+  prologues) -> real fix is in MAIN kernel packet path, not kext.
+- 18.7.8 vs 18.7.10 kern __TEXT_EXEC extracted:
+    kern_texec_1878.bin  (0x7e89bc)  kern_texec_18710.bin (0x7e9bcc)
+  naive byte-diff FAILS (18710 +0x1200 shift -> 2300 false clusters).
+  NEEDS function-level normalized matching (diff_func.py methodology)
+  scoped to Skywalk/packet region to isolate the added bounds check.
+
+### Scaffold repo status (keepantidev/18.7.8-exploit, LOCAL)
+- Full chain skeleton exists: IOHID leak -> Skywalk OOB -> KernelRW
+  (fake ipc_port) -> PPL(momentarius) -> post-exploit. ~2819 LOC.
+- ALL stages are `NOT IMPLEMENTED` stubs; Skywalk trigger/KernelRW are
+  placeholders. Offsets guessed, never weaponized.
+- This is a PLAN, not a working exploit. Same device-bound gap as ANE.
+
+### Open questions for Skywalk path
+1. Exact vulnerable function + the missing check (needs 1878<->18710
+   function-level diff of packet_copy/flow_rx_agg region).
+2. Userspace trigger: which IOKit externalMethod / packet-injection path
+   reaches packet_copy with attacker-controlled offset+len (scaffold's
+   guessed selectors are unverified).
+3. Heap zone of overflow dst + victim object (device-bound grooming).
+
+### Bottom line
+Two live kernel bugs on 18.7.8: ANE (deepest RE, pointer-write) and
+Skywalk/CVE-2026-28819 (Apple-confirmed kernel-RCE, controlled-data
+write, needs RE+weaponization). Pick ONE to weaponize on device;
+Skywalk likely cleaner IF trigger is reachable from app sandbox.
+JB tail (momentarius PPL + Dopamine bootstrap) is already in repo.
