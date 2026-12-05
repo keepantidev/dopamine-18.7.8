@@ -4321,6 +4321,8 @@ static void anehwx_probe(void)
         const char *want_fw[] = {"AppleNeuralEngine", "Espresso",
                                  "ANECompiler", "ANEServices", "MilAneflow",
                                  "NeuralNetworks", "CoreML", NULL};
+        int nmatch = 0;
+        sum_line("anehwx: dyld images=%u", _dyld_image_count());
         for (uint32_t ii = 0; ii < _dyld_image_count(); ii++) {
             const char *iname = _dyld_get_image_name(ii);
             if (!iname) continue;
@@ -4328,8 +4330,11 @@ static void anehwx_probe(void)
             for (int k = 0; want_fw[k]; k++)
                 if (strstr(iname, want_fw[k])) { w = k; break; }
             if (w < 0) continue;
+            nmatch++;
             const struct mach_header_64 *mhdr =
                 (const struct mach_header_64 *)_dyld_get_image_header(ii);
+            sum_line("anehwx:   img %s magic=%#x", iname,
+                     mhdr ? mhdr->magic : 0);
             if (!mhdr || mhdr->magic != MH_MAGIC_64) continue;
             intptr_t slide = _dyld_get_image_vmaddr_slide(ii);
             // DSC images have cache-relative fileoffs -> dump contiguous
@@ -4348,6 +4353,7 @@ static void anehwx_probe(void)
                 }
                 p += lc_->cmdsize;
             }
+            sum_line("anehwx:   span check lo=%#llx hi=%#llx", lo, hi);
             if (hi <= lo || hi - lo > 0x10000000) continue;
             const char *base = strrchr(iname, '/');
             base = base ? base + 1 : iname;
@@ -4363,6 +4369,7 @@ static void anehwx_probe(void)
             sum_line("anehwx: dumped %s span=%#zx wrote=%zu",
                      iname, span, wr);
         }
+        sum_line("anehwx: dyld matched=%d", nmatch);
     }
 
     // 1b. dump all methods of _ANEModel / _ANEClient to find raw-hwx loader
