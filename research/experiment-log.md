@@ -4650,3 +4650,50 @@ Skywalk/CVE-2026-28819 (Apple-confirmed kernel-RCE, controlled-data
 write, needs RE+weaponization). Pick ONE to weaponize on device;
 Skywalk likely cleaner IF trigger is reachable from app sandbox.
 JB tail (momentarius PPL + Dopamine bootstrap) is already in repo.
+
+================================================================================
+## WEIGHTBUFS -> OUR ANE BUG : exact kread/kwrite recipe mapped
+================================================================================
+Read weightBufs/exploit/exploit.m fully (iOS15.5 reference, technique ports).
+
+### The proven primitive chain (weightBufs)
+1. Groom IOSurface_zone + IOGPU pageable shmems + kernel_map.
+2. Arbitrary-write `krw.shm_kaddr` (kernel VA of OUR IOGPU shmem) into
+   `matched.IOSurfaceClient_loc + 0x40`  == IOSurfaceClient->pIOSurface.
+3. Fake IOSurface object built inside shmem (user-writable kernel mem):
+     shm+0x28 = IOSurfaceRoot   (bypass IOSurface->root validation)
+     shm+0xc0 = SharedRO ptr -> redirected so get_use_count reads target
+   After pIOSurface swap, surface_id ops hit our fake object.
+4. Stable r/w via legitimate IOSurface selectors:
+     kwrite64(addr,val): *(u64*)(shm_uaddr+0x360)=addr;
+                          set_indexed_timestamp(surf,0,val)   // sel 33
+     kread32(addr):       *(u64*)(shm_uaddr+0xc0)=addr-0x14;
+                          iosurface_get_use_count(surf,&out)  // sel 16
+                          kread64 = two kread32.
+
+### Mapping onto OUR ANE bug (CVE-2026-43748 / custom idx)
+Our record-builder writes  record+0x10 = [po+0x50]  at
+   dest + w20*0x18 + 0x10        (dest=[ctx+0x1820]+0xca8)
+[po+0x50] = kernel VA of an ANE/IOSurface buffer = memory WE control
+via IOSurface data -> place fake IOSurface struct there.
+
+IDENTICAL shape to weightBufs stage-4 write:
+   weightBufs:  write krw.shm_kaddr -> IOSurfaceClient_loc+0x40
+   ours:        write [po+0x50]     -> dest+w20*0x18+0x10
+For rw we need dest+w20*0x18+0x10 == victim IOSurfaceClient+0x40.
+
+### Requirements (all device-bound)
+- Leak victim IOSurfaceClient kernel addr (CVE infoleak / heap spray).
+- Groom so an IOSurfaceClient sits at dest + w20*0x18 + (0x40-0x10).
+- Confirm [po+0x50] points into a surface whose data we control
+  (then fake-IOSurface lives there -> sel33/sel16 = kread/kwrite).
+- dest object zone MUST share with IOSurfaceClient (kalloc size class)
+  else forward-overflow can't reach it -> KEY open question.
+
+### Skywalk pinpoint status
+skywalk_pinpoint.py (function-match 1878<->18710, region
+0x8420000-0x8460000): 671 vs 672 funcs, 9 "changed" but all are
+relocation noise or unrelated new-code (0x8455878 = +vtable calls).
+packet_copy1/2/flowagg UNCHANGED -> CVE-2026-28819 fix is in a helper/
+caller, OR needs clean 1878<->1879 diff (no 1879 kc locally).
+Deprioritized vs ANE (which already has full recipe).
