@@ -4773,25 +4773,52 @@ have_lib:;
         }
     }
     if (op && s2[4] && s2[5]) {
-        // port name discovery: try candidates, log which retain_* hits
-        static const char *pn[] = {
-            "input","output","in","out","x","y","data","image","source",
-            "result","main","input0","input1","input2","input3",
-            "output0","output1","output2","output3",
-            "293bdc1f04ed53222ad81ce2f31e4b37@output",
-            "abc6c1daccb4856d5e9a5e9a120e6055@output",
-            "image__Placeholder__0","tensor","features", NULL };
+        // REAL port names via get_extern_*_names (func, count, char**)
+        const char *inm[8] = {0}, *onm[8] = {0};
+        if (s2[15] && nin) {
+            typedef int32_t (*en_t)(void *, uint64_t, const char **);
+            rc = ((en_t)s2[15])(func, nin, inm);
+            sum_line("e5rt: externInNames rc=%#x n0=%s n1=%s", rc,
+                     inm[0]?inm[0]:"-", inm[1]?inm[1]:"-");
+        }
+        if (s2[16] && nout) {
+            typedef int32_t (*en_t)(void *, uint64_t, const char **);
+            rc = ((en_t)s2[16])(func, nout, onm);
+            sum_line("e5rt: externOutNames rc=%#x n0=%s n1=%s", rc,
+                     onm[0]?onm[0]:"-", onm[1]?onm[1]:"-");
+        }
+        // retain ports by discovered names (fallback: guesses)
         typedef int32_t (*rp_t)(void *, const char *, void **);
         int ih = 0, oh = 0;
-        for (int i = 0; pn[i]; i++) {
+        if (inm[0]) { rc = ((rp_t)s2[4])(op, inm[0], &inport[0]);
+            if (rc == 0 && inport[0]) { ih = 1;
+                sum_line("e5rt: *** input port '%s' = %p", inm[0], inport[0]); } }
+        for (int i = 0; i < (int)nout && i < 8; i++) {
+            if (!onm[i]) continue;
             void *p = NULL;
-            rc = ((rp_t)s2[4])(op, pn[i], &p);
-            if (rc == 0 && p) { inport[ih < 8 ? ih++ : 7] = p;
-                sum_line("e5rt: *** input port '%s' = %p", pn[i], p); }
-            p = NULL;
-            rc = ((rp_t)s2[5])(op, pn[i], &p);
-            if (rc == 0 && p) { outport[oh < 8 ? oh++ : 7] = p;
-                sum_line("e5rt: *** output port '%s' = %p", pn[i], p); }
+            rc = ((rp_t)s2[5])(op, onm[i], &p);
+            if (rc == 0 && p) { outport[oh++] = p;
+                sum_line("e5rt: *** output port '%s' = %p", onm[i], p); }
+        }
+        if (!ih) { // fallback guesses
+            static const char *pn[] = {
+                "image__Placeholder__0","input","input0","x","data", NULL };
+            for (int i = 0; pn[i]; i++) {
+                void *p = NULL;
+                rc = ((rp_t)s2[4])(op, pn[i], &p);
+                if (rc == 0 && p) { inport[ih++] = p;
+                    sum_line("e5rt: *** input port '%s' = %p", pn[i], p); break; }
+            }
+        }
+        if (!oh) {
+            static const char *pn[] = {
+                "output","output0","output1","result","y", NULL };
+            for (int i = 0; pn[i] && oh < 8; i++) {
+                void *p = NULL;
+                rc = ((rp_t)s2[5])(op, pn[i], &p);
+                if (rc == 0 && p) { outport[oh++] = p;
+                    sum_line("e5rt: *** output port '%s' = %p", pn[i], p); }
+            }
         }
         sum_line("e5rt: ports found in=%d out=%d", ih, oh);
         // if we got ports: alloc+bind buffers, stream, execute
@@ -4801,27 +4828,39 @@ have_lib:;
             typedef int32_t (*gd_t)(void *, void **);
             typedef int32_t (*bb_t)(void *, void *);
             typedef int32_t (*se_t)(void *);
-            // bind inputs
+            // bind inputs - try buffer types 2 (IOSurface), 1, 0
             for (int i = 0; i < ih && i < 8; i++) {
                 inbuf[i] = NULL;
-                rc = ((ba_t)s2[10])(&inbuf[i], 0x10000, 0);
-                sum_line("e5rt: inbuf[%d] alloc rc=%#x buf=%p", i, rc, inbuf[i]);
-                if (rc == 0 && inbuf[i]) {
+                int bound = 0;
+                static const uint32_t btypes[] = {2, 1, 0};
+                for (int t = 0; t < 3 && !bound; t++) {
+                    inbuf[i] = NULL;
+                    rc = ((ba_t)s2[10])(&inbuf[i], 0x100000, btypes[t]);
+                    sum_line("e5rt: inbuf[%d] alloc t=%u rc=%#x buf=%p",
+                             i, btypes[t], rc, inbuf[i]);
+                    if (rc != 0 || !inbuf[i]) continue;
                     dbp = NULL;
                     rc = ((gd_t)s2[11])(inbuf[i], &dbp);
                     sum_line("e5rt: inbuf[%d] dataPtr rc=%#x ptr=%p", i, rc, dbp);
                     if (dbp) memset(dbp, 0x41, 0x1000);
                     rc = ((bb_t)s2[12])(inport[i], inbuf[i]);
-                    sum_line("e5rt: inport[%d] bind rc=%#x", i, rc);
+                    sum_line("e5rt: inport[%d] bind t=%u rc=%#x", i, btypes[t], rc);
+                    if (rc == 0) bound = 1;
                 }
             }
             for (int i = 0; i < oh && i < 8; i++) {
                 outbuf[i] = NULL;
-                rc = ((ba_t)s2[10])(&outbuf[i], 0x10000, 0);
-                sum_line("e5rt: outbuf[%d] alloc rc=%#x buf=%p", i, rc, outbuf[i]);
-                if (rc == 0 && outbuf[i]) {
+                static const uint32_t btypes[] = {2, 1, 0};
+                int bound = 0;
+                for (int t = 0; t < 3 && !bound; t++) {
+                    outbuf[i] = NULL;
+                    rc = ((ba_t)s2[10])(&outbuf[i], 0x100000, btypes[t]);
+                    sum_line("e5rt: outbuf[%d] alloc t=%u rc=%#x buf=%p",
+                             i, btypes[t], rc, outbuf[i]);
+                    if (rc != 0 || !outbuf[i]) continue;
                     rc = ((bb_t)s2[12])(outport[i], outbuf[i]);
-                    sum_line("e5rt: outport[%d] bind rc=%#x", i, rc);
+                    sum_line("e5rt: outport[%d] bind t=%u rc=%#x", i, btypes[t], rc);
+                    if (rc == 0) bound = 1;
                 }
             }
             rc = ((int32_t (*)(void *, void *))s2[7])(&stream, NULL);  // try (out,x)
