@@ -4337,37 +4337,40 @@ static void anehwx_probe(void)
                      mhdr ? mhdr->magic : 0);
             if (!mhdr || mhdr->magic != MH_MAGIC_64) continue;
             intptr_t slide = _dyld_get_image_vmaddr_slide(ii);
-            // DSC images have cache-relative fileoffs -> dump contiguous
-            // VM span instead: [min vmaddr, max vmaddr+vmsize) at slide.
+            // dump each sane segment separately (one seg spans to cache top)
+            const char *base = strrchr(iname, '/');
+            base = base ? base + 1 : iname;
             uintptr_t p = (uintptr_t)mhdr + sizeof(*mhdr);
-            uint64_t lo = ~0ULL, hi = 0;
+            int ndump = 0;
             for (uint32_t lc = 0; lc < mhdr->ncmds; lc++) {
                 const struct load_command *lc_ = (const void *)p;
                 if (lc_->cmd == LC_SEGMENT_64) {
                     const struct segment_command_64 *sg = (const void *)p;
-                    if (sg->vmsize) {
-                        if (sg->vmaddr < lo) lo = sg->vmaddr;
-                        if (sg->vmaddr + sg->vmsize > hi)
-                            hi = sg->vmaddr + sg->vmsize;
+                    if (sg->vmsize && sg->vmsize <= 0x6000000) {
+                        char sn[17]; memset(sn,0,sizeof sn);
+                        memcpy(sn, sg->segname, 16);
+                        char outn[300];
+                        snprintf(outn, sizeof outn, "fw_%s_%s.bin",
+                                 base, sn);
+                        NSString *op = [docdir
+                            stringByAppendingPathComponent:
+                            [NSString stringWithUTF8String:outn]];
+                        FILE *of =
+                            fopen(op.fileSystemRepresentation, "wb");
+                        if (of) {
+                            size_t wr = fwrite(
+                                (const void *)(sg->vmaddr + slide),
+                                1, sg->vmsize, of);
+                            fclose(of);
+                            ndump++;
+                            sum_line("anehwx:   seg %s vmsz=%#llx wr=%zu",
+                                     sn, (unsigned long long)sg->vmsize, wr);
+                        }
                     }
                 }
                 p += lc_->cmdsize;
             }
-            sum_line("anehwx:   span check lo=%#llx hi=%#llx", lo, hi);
-            if (hi <= lo || hi - lo > 0x10000000) continue;
-            const char *base = strrchr(iname, '/');
-            base = base ? base + 1 : iname;
-            char outn[256]; snprintf(outn, sizeof outn, "fw_%s.bin", base);
-            NSString *op = [docdir stringByAppendingPathComponent:
-                            [NSString stringWithUTF8String:outn]];
-            FILE *of = fopen(op.fileSystemRepresentation, "wb");
-            if (!of) { sum_line("anehwx: dump %s fopen fail", base); continue; }
-            size_t span = hi - lo;
-            const uint8_t *src = (const uint8_t *)(lo + slide);
-            size_t wr = fwrite(src, 1, span, of);
-            fclose(of);
-            sum_line("anehwx: dumped %s span=%#zx wrote=%zu",
-                     iname, span, wr);
+            sum_line("anehwx: dumped %s segs=%d", iname, ndump);
         }
         sum_line("anehwx: dyld matched=%d", nmatch);
     }
