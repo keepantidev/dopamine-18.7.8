@@ -5207,6 +5207,182 @@ have_lib:;
             }
         }
     }
+    // ===== e5rt_e5_compiler path: compile our own MIL on-device =====
+    // ANEFORGE recipe - if compiler symbols exist on iOS this yields a
+    // library whose ports accept plain buffer_object binds.
+    {
+        const char *cs[] = {
+            "e5rt_e5_compiler_config_options_create",
+            "e5rt_e5_compiler_config_options_set_cache_bundle_location",
+            "e5rt_e5_compiler_create_with_config",
+            "e5rt_e5_compiler_options_create",
+            "e5rt_e5_compiler_options_set_compute_device_types_mask",
+            "e5rt_e5_compiler_options_set_segmenter",
+            "e5rt_e5_compiler_compile",
+            NULL };
+        void *cp[8]; int ncp = 0;
+        for (int i = 0; cs[i]; i++) {
+            cp[ncp] = dlsym(esp, cs[i]);
+            sum_line("e5rt:   c %-58s -> %p", cs[i], cp[ncp]);
+            ncp++;
+        }
+        if (cp[0] && cp[1] && cp[2] && cp[3] && cp[4] && cp[5] && cp[6]) {
+            void *cfg = NULL, *comp = NULL, *copt = NULL, *clib = NULL;
+            typedef int32_t (*v1_t)(void **);
+            typedef int32_t (*v2_t)(void *, const char *);
+            typedef int32_t (*v3_t)(void **, void *);
+            typedef int32_t (*v4_t)(void *, uint64_t);
+            typedef int32_t (*v5_t)(void *, const char *);
+            typedef int32_t (*v6_t)(void *, const char *, void *, void **);
+            int32_t crc = -1;
+            struct sigaction nsa, osa1, osa2;
+            memset(&nsa, 0, sizeof nsa);
+            nsa.sa_handler = e5_jmp_handler;
+            sigemptyset(&nsa.sa_mask);
+            sigaction(SIGSEGV, &nsa, &osa1);
+            sigaction(SIGBUS, &nsa, &osa2);
+            if (sigsetjmp(g_e5jb, 1) == 0) {
+                crc = ((v1_t)cp[0])(&cfg);
+                sum_line("e5rt: cfgCreate rc=%#x cfg=%p", crc, cfg);
+                NSString *cdir = [docdir2
+                    stringByAppendingPathComponent:@"e5cache"];
+                [[NSFileManager defaultManager]
+                    createDirectoryAtPath:cdir
+          withIntermediateDirectories:YES attributes:nil error:nil];
+                if (crc == 0 && cfg)
+                    crc = ((v2_t)cp[1])(cfg, cdir.fileSystemRepresentation);
+                if (crc == 0)
+                    crc = ((v3_t)cp[2])(&comp, cfg);
+                sum_line("e5rt: compiler rc=%#x comp=%p", crc, comp);
+                if (crc == 0 && comp) {
+                    crc = ((v1_t)cp[3])(&copt);
+                    if (crc == 0 && copt) {
+                        ((v4_t)cp[4])(copt, 4);       // ANE mask
+                        ((v5_t)cp[5])(copt, "graph");  // segmenter
+                        NSString *mdir = [[NSBundle mainBundle]
+                            pathForResource:@"model" ofType:nil];
+                        NSString *milp = mdir ? [mdir
+                            stringByAppendingPathComponent:@"model.mil"]
+                            : nil;
+                        sum_line("e5rt: compile mil=%s",
+                                 milp ? milp.UTF8String : "-");
+                        if (milp)
+                            crc = ((v6_t)cp[6])(comp,
+                                milp.fileSystemRepresentation, copt, &clib);
+                        sum_line("e5rt: compile rc=%#x lib=%p", crc, clib);
+                    }
+                }
+            } else {
+                sum_line("e5rt: compiler path CRASH caught");
+            }
+            sigaction(SIGSEGV, &osa1, NULL);
+            sigaction(SIGBUS, &osa2, NULL);
+            if (clib && s2[0] && s2[3] && s2[4] && s2[5]) {
+                void *cfunc = NULL, *cop_ = NULL, *copts = NULL,
+                     *cstream = NULL;
+                void *cin[8] = {0}, *cout[8] = {0};
+                typedef int32_t (*rfn_t)(void *, const char *, void *);
+                typedef int32_t (*gn_t)(void *, uint64_t *);
+                typedef int32_t (*oc_t)(void *, void *);
+                typedef int32_t (*sn_t)(void *, const char *);
+                typedef int32_t (*ab_t)(void *, int);
+                typedef int32_t (*en_t)(void *, uint64_t, const char **);
+                typedef int32_t (*rp_t)(void *, const char *, void **);
+                typedef int32_t (*ba_t)(void *, uint64_t, uint32_t);
+                typedef int32_t (*bb_t)(void *, void *);
+                typedef int32_t (*se_t)(void *);
+                typedef int32_t (*ee_t)(void *, void *);
+                typedef int32_t (*gp_t)(void *, void **);
+                uint64_t cnf = 0, cin_n = 0, cout_n = 0;
+                const char *cinm[8] = {0}, *coutm[8] = {0};
+                int32_t rc2 = ((gn_t)sym[1])(clib, &cnf);
+                sum_line("e5rt: cnumFunctions rc=%#x n=%llu", rc2, cnf);
+                rc2 = ((rfn_t)sym[3])(clib, "main", &cfunc);
+                sum_line("e5rt: cretainFunc rc=%#x func=%p", rc2, cfunc);
+                if (rc2 == 0 && cfunc) {
+                    rc2 = ((oc_t)s2[0])(&copts, cfunc);
+                    if (rc2 == 0 && copts) {
+                        if (s2[1]) ((sn_t)s2[1])(copts, "main");
+                        if (s2[2]) ((ab_t)s2[2])(copts, 1);
+                        rc2 = ((oc_t)s2[3])(&cop_, copts);
+                        sum_line("e5rt: copCreate rc=%#x op=%p", rc2, cop_);
+                    }
+                }
+                if (cop_) {
+                    if (s2[13]) ((gn_t)s2[13])(cfunc, &cin_n);
+                    if (s2[14]) ((gn_t)s2[14])(cfunc, &cout_n);
+                    sum_line("e5rt: cexterns in=%llu out=%llu",
+                             (unsigned long long)cin_n,
+                             (unsigned long long)cout_n);
+                    if (s2[15] && cin_n)
+                        ((en_t)s2[15])(cfunc, cin_n, cinm);
+                    if (s2[16] && cout_n)
+                        ((en_t)s2[16])(cfunc, cout_n, coutm);
+                    int cih = 0, coh = 0;
+                    for (uint64_t i = 0; i < cin_n && i < 8; i++)
+                        if (cinm[i] &&
+                            ((rp_t)s2[4])(cop_, cinm[i], &cin[cih]) == 0 &&
+                            cin[cih]) {
+                            sum_line("e5rt: cinput '%s'=%p",
+                                     cinm[i], cin[cih]); cih++; }
+                    for (uint64_t i = 0; i < cout_n && i < 8; i++)
+                        if (coutm[i] &&
+                            ((rp_t)s2[5])(cop_, coutm[i], &cout[coh]) == 0 &&
+                            cout[coh]) {
+                            sum_line("e5rt: coutput '%s'=%p",
+                                     coutm[i], cout[coh]); coh++; }
+                    static const uint64_t cszs[] = {
+                        0x100,0x400,0x1000,0x4000,0x10000,0x40000,0x100000,
+                        0x400000,0x1000000 };
+                    void *cib[8] = {0}, *cob[8] = {0};
+                    for (int i = 0; i < cih; i++) {
+                        int bd = 0;
+                        for (unsigned s = 0; s < 9 && !bd; s++) {
+                            if (((ba_t)s2[10])(&cib[i], cszs[s], 0) != 0 ||
+                                !cib[i]) continue;
+                            if (((bb_t)s2[12])(cin[i], cib[i]) == 0) { bd = 1;
+                                sum_line("e5rt: cin[%d] BIND OK sz=%#llx", i,
+                                         (unsigned long long)cszs[s]); }
+                        }
+                        if (!bd) sum_line("e5rt: cin[%d] bind fail", i);
+                    }
+                    for (int i = 0; i < coh; i++) {
+                        int bd = 0;
+                        for (unsigned s = 0; s < 9 && !bd; s++) {
+                            if (((ba_t)s2[10])(&cob[i], cszs[s], 0) != 0 ||
+                                !cob[i]) continue;
+                            if (((bb_t)s2[12])(cout[i], cob[i]) == 0) { bd = 1;
+                                sum_line("e5rt: cout[%d] BIND OK sz=%#llx", i,
+                                         (unsigned long long)cszs[s]); }
+                        }
+                        if (!bd) sum_line("e5rt: cout[%d] bind fail", i);
+                    }
+                    if (((int32_t (*)(void *, void *))s2[7])(&cstream, NULL)
+                        == 0 && cstream) {
+                        if (s2[6]) ((se_t)s2[6])(cop_);
+                        int32_t erc = ((ee_t)s2[8])(cstream, cop_);
+                        sum_line("e5rt: cencode rc=%#x", erc);
+                        erc = ((se_t)s2[9])(cstream);
+                        sum_line("e5rt: cexecuteSync rc=%#x", erc);
+                        if (erc == 0) for (int i = 0; i < coh; i++) {
+                            void *dp = NULL;
+                            if (cob[i] && s2[11] &&
+                                ((gp_t)s2[11])(cob[i], &dp) == 0 && dp) {
+                                char hx[200]; int ho = 0;
+                                uint8_t *bp = (uint8_t *)dp;
+                                for (int j = 0; j < 64 && ho < 190; j++)
+                                    ho += snprintf(hx + ho, sizeof(hx) - ho,
+                                                   "%02x", bp[j]);
+                                sum_line("e5rt: cout[%d] data=%s", i, hx);
+                            }
+                        }
+                    } else sum_line("e5rt: cstreamCreate fail");
+                }
+            }
+        } else {
+            sum_line("e5rt: compiler syms missing, skip MIL compile");
+        }
+    }
 out:
 #undef sum_line
 }
