@@ -4543,7 +4543,7 @@ static void e5rt_probe(void)
     void *sym[16]; int ns = 0;
     NSString *docdir2 = nil, *tmpp = nil, *bhw = nil;
     NSData *bdat = nil; NSMutableData *pdat = nil; uint32_t *subp = NULL;
-    const char *cands[3]; int nc = 0; void *lib = NULL; int32_t rc = 0;
+    const char *cands[8]; int nc = 0; void *lib = NULL; int32_t rc = 0;
     uint32_t nfun = 0; void *func = NULL, *execfn = NULL;
     log_line("[i] e5rt: Espresso direct-load probe start\n");
     esp = dlopen("/System/Library/PrivateFrameworks/"
@@ -4585,10 +4585,20 @@ static void e5rt_probe(void)
         [pdat writeToFile:tmpp atomically:YES];
         sum_line("e5rt: patched ane_hwx.bin -> %s", tmpp.UTF8String);
     }
-    if (tmpp) cands[nc++] = tmpp.fileSystemRepresentation;
-    if (bhw)  cands[nc++] = bhw.fileSystemRepresentation;
-    cands[nc++] = "/System/Library/ImagingNetworks/"
-                  "personsemantics-preview.H11.espresso.hwx";
+    const char *IB = "/System/Library/ImagingNetworks/";
+    const char *cands[6]; int nc = 0;
+    // E5 bundle forms for personsemantics-preview
+    char b1[512], b2[512], b3[512], b4[512];
+    snprintf(b1, sizeof b1, "%spersonsemantics-preview.H11.E5.espresso.bundle", IB);
+    snprintf(b2, sizeof b2, "%spersonsemantics-preview.H11.E5.espresso.bundle/H11.bundle", IB);
+    snprintf(b3, sizeof b3, "%spersonsemantics-preview.H11.E5.espresso.bundle/H11.bundle/H11.e5", IB);
+    snprintf(b4, sizeof b4, "%spersonsemantics-preview.H11.E5.espresso.bundle/H11.bundle/main/segment_0__ane/net.hwx", IB);
+    cands[nc++] = b1; cands[nc++] = b2; cands[nc++] = b3; cands[nc++] = b4;
+    // second bundle for good measure
+    snprintf(b1, sizeof b1, "%spersonsemantics-u8-v3.H11.E5.espresso.bundle/H11.bundle/H11.e5", IB);
+    cands[nc++] = b1;
+    snprintf(b2, sizeof b2, "%ssmartcam_5_2_0.H11.E5.espresso.bundle/H11.bundle/H11.e5", IB);
+    cands[nc++] = b2;
     for (int ci = 0; ci < nc; ci++) {
         lib = NULL; rc = -1;
         typedef int32_t (*lc_t)(const char *, void *);
