@@ -5264,12 +5264,53 @@ have_lib:;
                         NSString *milp = mdir ? [mdir
                             stringByAppendingPathComponent:@"model.mil"]
                             : nil;
-                        sum_line("e5rt: compile mil=%s",
-                                 milp ? milp.UTF8String : "-");
-                        if (milp)
+                        // try MIL dialect downgrades: device ANECompiler
+                        // 8.5.4 may reject program(1.3) from coremlc 3520
+                        NSString *milsrc = milp ?
+                            [NSString stringWithContentsOfFile:milp
+                                encoding:NSUTF8StringEncoding error:nil] : nil;
+                        const char *vers[] = { "1.3", "1.2", "1.1", "1.0" };
+                        for (int vi = 0; vi < 4 && !clib; vi++) {
+                            NSString *use = milp;
+                            if (milsrc && vi > 0) {
+                                NSString *patched = [milsrc
+                                    stringByReplacingOccurrencesOfString:
+                                        @"program(1.3)"
+                                        withString:
+                                        [NSString stringWithFormat:
+                                            @"program(%s)", vers[vi]]];
+                                NSString *pp = [docdir2
+                                    stringByAppendingPathComponent:
+                                        [NSString stringWithFormat:
+                                            @"model_v%s.mil", vers[vi]]];
+                                [patched writeToFile:pp
+                                    atomically:YES
+                                    encoding:NSUTF8StringEncoding
+                                    error:nil];
+                                use = pp;
+                            }
+                            sum_line("e5rt: compile v%s mil=%s",
+                                     vers[vi], use ? use.UTF8String : "-");
                             crc = ((v6_t)cp[6])(comp,
-                                milp.fileSystemRepresentation, copt, &clib);
-                        sum_line("e5rt: compile rc=%#x lib=%p", crc, clib);
+                                use.fileSystemRepresentation, copt, &clib);
+                            sum_line("e5rt: compile v%s rc=%#x lib=%p",
+                                     vers[vi], crc, clib);
+                        }
+                        // also try the .mlmodelc bundle path
+                        if (!clib) {
+                            NSString *mcdir = [[NSBundle mainBundle]
+                                pathForResource:
+                                    @"XVRC27_254in_1out_addchain"
+                                ofType:@"mlmodelc"];
+                            sum_line("e5rt: compile mlmodelc=%s",
+                                     mcdir ? mcdir.UTF8String : "-");
+                            if (mcdir)
+                                crc = ((v6_t)cp[6])(comp,
+                                    mcdir.fileSystemRepresentation,
+                                    copt, &clib);
+                            sum_line("e5rt: compile mlmodelc rc=%#x lib=%p",
+                                     crc, clib);
+                        }
                     }
                 }
             } else {
