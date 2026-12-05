@@ -4564,23 +4564,39 @@ static void e5rt_probe(void)
     }
     if (!sym[0] || !sym[4]) { sum_line("e5rt: missing core syms"); goto out; }
 
-    // try library_create(path, &lib)  -- most likely 2-arg form
-    const char *hwx =
-        "/System/Library/ImagingNetworks/"
-        "personsemantics-preview.H11.espresso.hwx";
-    void *lib = NULL; int32_t rc = -1;
-    typedef int32_t (*lc_t)(const char *, void *);
-    rc = ((lc_t)sym[0])(hwx, &lib);
-    sum_line("e5rt: libCreate(path,&lib) rc=%#x lib=%p", rc, lib);
-    if (rc != 0 || !lib) {
-        // variant: (path, NULL, &lib)
-        typedef int32_t (*lc3_t)(const char *, void *, void *);
-        lib = NULL;
-        rc = ((lc3_t)sym[0])(hwx, NULL, &lib);
-        sum_line("e5rt: libCreate(path,NULL,&lib) rc=%#x lib=%p",
-                 rc, lib);
-        if (rc != 0 || !lib) goto out;
+    // try library_create(path, &lib) on candidates:
+    //  A) bundled ane_hwx.bin patched cpusubtype->0x1 (H11) in tmp
+    //  B) raw bundled ane_hwx.bin
+    //  C) system .hwx (likely sandbox-denied -> rc tells us)
+    NSString *docdir2 = [NSSearchPathForDirectoriesInDomains(
+        NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+    NSString *tmpp = [docdir2 stringByAppendingPathComponent:@"ane_tmp.hwx"];
+    NSString *bhw = [[NSBundle mainBundle]
+                     pathForResource:@"ane_hwx" ofType:@"bin"];
+    NSData *bdat = bhw ? [NSData dataWithContentsOfFile:bhw] : nil;
+    NSMutableData *pdat = bdat ? [bdat mutableCopy] : nil;
+    if (pdat && pdat.length > 12) {
+        uint32_t *subp = (uint32_t *)((uint8_t *)pdat.mutableBytes + 8);
+        *subp = 0x1;   // H11 cpusubtype/cpu? offset8 = cpusubtype field
+        [pdat writeToFile:tmpp atomically:YES];
+        sum_line("e5rt: patched ane_hwx.bin -> %s", tmpp.UTF8String);
     }
+    const char *cands[3]; int nc = 0;
+    if (tmpp) cands[nc++] = tmpp.fileSystemRepresentation;
+    if (bhw)  cands[nc++] = bhw.fileSystemRepresentation;
+    cands[nc++] = "/System/Library/ImagingNetworks/"
+                  "personsemantics-preview.H11.espresso.hwx";
+    void *lib = NULL;
+    for (int ci = 0; ci < nc; ci++) {
+        lib = NULL; int32_t rc = -1;
+        typedef int32_t (*lc_t)(const char *, void *);
+        rc = ((lc_t)sym[0])(cands[ci], &lib);
+        sum_line("e5rt: libCreate(%s) rc=%#x lib=%p",
+                 cands[ci], rc, lib);
+        if (rc == 0 && lib) break;
+    }
+    if (!lib) goto out;
+    int32_t rc = 0;
     // num functions
     typedef int32_t (*gn_t)(void *, uint32_t *);
     uint32_t nfun = 0;
