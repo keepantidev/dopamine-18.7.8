@@ -4586,7 +4586,6 @@ static void e5rt_probe(void)
         sum_line("e5rt: patched ane_hwx.bin -> %s", tmpp.UTF8String);
     }
     const char *IB = "/System/Library/ImagingNetworks/";
-    const char *cands[6]; int nc = 0;
     // E5 bundle forms for personsemantics-preview
     char b1[512], b2[512], b3[512], b4[512];
     snprintf(b1, sizeof b1, "%spersonsemantics-preview.H11.E5.espresso.bundle", IB);
