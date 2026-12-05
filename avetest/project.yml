@@ -13,6 +13,10 @@ targets:
         buildPhase: resources
         excludes:
           - XVRC27_254in_1out_addchain.mlmodelc
+          - model
+      - path: Resources/model
+        type: folder
+        buildPhase: resources
       - path: Resources/XVRC27_254in_1out_addchain.mlmodelc
         type: folder
         buildPhase: resources

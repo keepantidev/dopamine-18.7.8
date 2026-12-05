@@ -4155,6 +4155,13 @@ static void ane_safe_probe(void)
     // compileModel FIRST, then doLoadModel, then programHandle.
     NSString *model_dir = [[NSBundle mainBundle] pathForResource:@"model"
                                                             ofType:nil];
+    if (!model_dir) {
+        // folder-reference fallback: <bundle>/model
+        NSString *cand = [[[NSBundle mainBundle] resourcePath]
+                          stringByAppendingPathComponent:@"model"];
+        if ([[NSFileManager defaultManager] fileExistsAtPath:cand])
+            model_dir = cand;
+    }
     if (!model_dir) { sum_line("anesafe: model dir missing"); return; }
     NSURL *model_url = [NSURL fileURLWithPath:model_dir isDirectory:YES];
     NSString *key = @"XVRC27/mach_msg_min/model.anehash";
