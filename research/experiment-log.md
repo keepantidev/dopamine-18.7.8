@@ -4554,3 +4554,20 @@ into victim) -> fake IOSurface/inpcb -> kread64/kwrite64 -> publish
 gPrimitives.* inside OurSword slot -> momentarius PPL -> Dopamine JB.
 This is ~90% assembled; only missing = working kernel primitive on
 18.7.8 = our ANE bug (device-grooming bound).
+
+=== INTEGRATION CONTRACT (libjailbreak primitives_external.h) ===
+struct kernel_primitives a kernel exploit must fill:
+  kreadbuf(kaddr,out,size), kwritebuf(kaddr,in,size)  [REQUIRED]
+  physreadbuf/physwritebuf(physaddr,...)             [for physmap]
+  krwMinSafeReadSize (=0x20 typical)
+  kcall, kexec, kalloc_global/local, kfree_global,
+  kmap(pa,size,&uaddr), physaccess_mapped,
+  vtophys(ttep,va), phystokv(pa)
+OurSword.m shows the pattern: exploit_init() -> run primitive -> set
+gPrimitives.kreadbuf/kwritebuf + gSystemInfo.kernelConstant.slide ->
+return 0. momentarius then uses kread64/kwrite64/physmap helpers.
+ANE BUG -> kread/kwrite plan: custom idx-bug writes kernel-VA-of-our-
+IOSurface ([po+0x50]) into victim ptr-field -> victim fake-object ->
+arbitrary r/w -> wrap as kreadbuf/kwritebuf + physmap (IOSurface_map_
+withCacheMode like momentarius/utils.c) -> fill gPrimitives -> slot into
+OurSword module (rename/repurpose) -> momentarius -> Dopamine JB.
