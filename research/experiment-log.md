@@ -4525,3 +4525,12 @@ Model = Resources/model/ MIL dir (254-input CVE model), key
 "XVRC27/mach_msg_min/model.anehash".
 NOTE: raw ANEReqArgs sends only 2 inputs but model expects 254 -> kr may
 be error (still in-bounds, no panic). Confirmed safe build cannot panic.
+
+=== emu_parse_idx CONFIRMED: parse-stage OOB read works ===
+idx=200 -> desc=0x78108db0 = db_obj+0x3621d PAST 862KB object end.
+0x8c76944 loads reqctx+0x18 raw, 0x8c76954 computes idx*0xc08, NO
+capacity check. Parse->submit->builder->record-write chain proven
+across emu_parse_idx/emu_submit_idx/emu_arbwrite on real 18.7.8 code.
+STATIC LIMIT FINAL: __DATA_CONST has ZERO resolved kernel ptrs (kext
+extracted w/o fixups) + all calls are PAC blraa -> call-graph &
+field->reqctx+0x18 mapping NOT resolvable offline. Device-only.
