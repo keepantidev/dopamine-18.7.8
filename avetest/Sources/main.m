@@ -4185,14 +4185,21 @@ static void ane_safe_probe(void)
     BOOL cok = ((BOOL (*)(id,SEL,id,id,unsigned,NSError**))objc_msgSend)(
         anec, @selector(compileModel:options:qos:error:), md, opts, 2, &err);
     sum_line("anesafe: compile ok=%d err=%@", cok,
-             err.localizedDescription);
+             err ? [NSString stringWithFormat:@"%@|%@|%ld",
+                    err.domain, err.localizedDescription,
+                    (long)err.code] : @"nil");
+    if (err) sum_line("anesafe: compile userInfo=%@", err.userInfo);
     err = nil;
     BOOL lok = ((BOOL (*)(id,SEL,id,id,unsigned,NSError**))objc_msgSend)(
         anec, @selector(doLoadModel:options:qos:error:), md, opts, 2, &err);
-    unsigned long long ph = [[md valueForKey:@"programHandle"]
-                             unsignedLongLongValue];
+    unsigned long long ph = 0;
+    @try { ph = ((unsigned long long (*)(id,SEL))objc_msgSend)(
+              md, @selector(programHandle)); } @catch (...) {}
     sum_line("anesafe: load ok=%d handle=%#llx err=%@", lok, ph,
-             err.localizedDescription);
+             err ? [NSString stringWithFormat:@"%@|%@|%ld",
+                    err.domain, err.localizedDescription,
+                    (long)err.code] : @"nil");
+    if (err) sum_line("anesafe: load userInfo=%@", err.userInfo);
     if (!ph) { log_line("[i] anesafe: no programHandle, skip\n"); return; }
 
     IOSurfaceRef inout = ane_mk_surface(0x4000, 0x4000);
