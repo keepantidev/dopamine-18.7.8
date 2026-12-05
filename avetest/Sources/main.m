@@ -5017,8 +5017,20 @@ have_lib:;
         {
             void *pp[3] = { inport[0], outport[0], outport[1] };
             const char *pnm[3] = { "in0", "out0", "out1" };
+            // MLE5 helpers raise NSException (->SIGABRT) on error - guard all
+            struct sigaction nsa_i, osa_i[6]; int nsig_i = 0;
+            memset(&nsa_i, 0, sizeof nsa_i);
+            nsa_i.sa_handler = e5_jmp_handler;
+            sigemptyset(&nsa_i.sa_mask);
+            { int sg[6] = {SIGSEGV,SIGBUS,SIGABRT,SIGILL,SIGTRAP,SIGFPE};
+              for (int s = 0; s < 6; s++)
+                  sigaction(sg[s], &nsa_i, &osa_i[s]); nsig_i = 6; }
             for (int k = 0; k < 3; k++) {
                 void *pt = pp[k]; if (!pt) continue;
+                if (sigsetjmp(g_e5jb, 1) != 0) {
+                    sum_line("e5rt: %s introspect CRASH caught", pnm[k]);
+                    continue;
+                }
                 if (e_pon) {
                     typedef int32_t (*nm_t)(void *, const char **);
                     const char *pn_ = NULL;
@@ -5033,13 +5045,34 @@ have_lib:;
                     sum_line("e5rt: %s is_surface rc=%#x val=%d", pnm[k], irc, ib);
                 }
                 if (sup) {
-                    typedef int (*sb_t)(void *, int);
-                    char sb[80]; int so = 0;
-                    for (int t = 0; t < 4; t++) {
-                        int v = ((sb_t)sup)(pt, t);
-                        so += snprintf(sb + so, sizeof(sb) - so, " t%d=%d", t, v);
+                    @try {
+                        typedef int (*sb_t)(void *, int);
+                        char sb[80]; int so = 0;
+                        for (int t = 0; t < 4; t++) {
+                            int v = ((sb_t)sup)(pt, t);
+                            so += snprintf(sb + so, sizeof(sb) - so, " t%d=%d", t, v);
+                        }
+                        sum_line("e5rt: %s supports%s", pnm[k], sb);
+                    } @catch (id ex) {
+                        sum_line("e5rt: %s supports threw", pnm[k]);
                     }
-                    sum_line("e5rt: %s supports%s", pnm[k], sb);
+                }
+                // direct supported-types query - pure e5rt, no ObjC raise
+                {
+                    void *e_sbt0 = dlsym(esp,
+                        "e5rt_io_port_get_supported_buffer_types");
+                    if (e_sbt0) {
+                        uint64_t cnt = 0; uint32_t *arr = NULL;
+                        typedef int32_t (*sbt_t)(void *, uint64_t *, uint32_t **);
+                        int32_t xrc = ((sbt_t)e_sbt0)(pt, &cnt, &arr);
+                        char tb[160]; int to = 0; tb[0] = 0;
+                        if (xrc == 0 && arr)
+                            for (uint64_t q = 0; q < cnt && q < 10 && to < 140; q++)
+                                to += snprintf(tb + to, sizeof(tb) - to,
+                                               " %u", arr[q]);
+                        sum_line("e5rt: %s supTypes rc=%#x cnt=%llu:%s",
+                                 pnm[k], xrc, (unsigned long long)cnt, tb);
+                    }
                 }
                 if (tdf) {
                     void *d = NULL;
@@ -5161,6 +5194,8 @@ have_lib:;
                     sum_line("e5rt: %s boundBuf rc=%#x b=%p", pnm[k], brc, b);
                 }
             }
+            { int sg[6] = {SIGSEGV,SIGBUS,SIGABRT,SIGILL,SIGTRAP,SIGFPE};
+              for (int s = 0; s < 6; s++) sigaction(sg[s], &osa_i[s], NULL); }
         }
         // ===== CANONICAL BIND (signatures reversed from CoreML MLE5*) =====
         // CoreML recipe (MLE5BindEmptyMemoryObjectToPort):
@@ -5194,12 +5229,12 @@ have_lib:;
                 ports_all[np_all] = inport[i]; pnam[np_all] = "in"; np_all++; }
             for (int i = 0; i < oh && i < 8; i++) {
                 ports_all[np_all] = outport[i]; pnam[np_all] = "out"; np_all++; }
-            struct sigaction nsa_c, osa_c1, osa_c2;
+            struct sigaction nsa_c, osa_c[6];
             memset(&nsa_c, 0, sizeof nsa_c);
             nsa_c.sa_handler = e5_jmp_handler;
             sigemptyset(&nsa_c.sa_mask);
-            sigaction(SIGSEGV, &nsa_c, &osa_c1);
-            sigaction(SIGBUS, &nsa_c, &osa_c2);
+            { int sg[6] = {SIGSEGV,SIGBUS,SIGABRT,SIGILL,SIGTRAP,SIGFPE};
+              for (int s = 0; s < 6; s++) sigaction(sg[s], &nsa_c, &osa_c[s]); }
             for (int pi = 0; pi < np_all; pi++) {
                 void *pt = ports_all[pi]; if (!pt) continue;
                 if (sigsetjmp(g_e5jb, 1) != 0) {
@@ -5393,8 +5428,8 @@ have_lib:;
             for (int i = 0; i < oh && i < 8; i++)
                 if (bout_b[i]) { outbuf[i] = cob[i];
                     sum_line("e5rt: canon outport[%d] BOUND buf=%p", i, cob[i]); }
-            sigaction(SIGSEGV, &osa_c1, NULL);
-            sigaction(SIGBUS, &osa_c2, NULL);
+            { int sg[6] = {SIGSEGV,SIGBUS,SIGABRT,SIGILL,SIGTRAP,SIGFPE};
+              for (int s = 0; s < 6; s++) sigaction(sg[s], &osa_c[s], NULL); }
         }
         // if we got ports: alloc+bind buffers (type x size sweep), stream, execute
         if ((ih || oh) && s2[7] && s2[8] && s2[9] && s2[10] && s2[11]
