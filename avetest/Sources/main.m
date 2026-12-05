@@ -45,6 +45,8 @@
 #import <objc/runtime.h>
 
 static FILE *g_oursword_log = NULL;
+static sigjmp_buf g_e5jb;
+static void e5_jmp_handler(int sig) { siglongjmp(g_e5jb, sig); }
 static UITextView *gLogView = nil;
 
 static NSMutableString *gLogBuf = nil;
@@ -4703,25 +4705,54 @@ static void e5rt_probe(void)
     }
     if (!lib) goto out;
 have_lib:;
-    // dump E5 bundle contents - metadata may hold tensor shapes/sizes
+    // dump E5 bundle contents - metadata may hold tensor shapes/sizes.
+    // sandbox blocks readdir on /System - copy bundle to Documents first
+    // (copyItemAtPath proved working), then enumerate the copy.
     {
         NSString *bd = @"/System/Library/ImagingNetworks/"
                         "personsemantics-preview.H11.E5.espresso.bundle";
         NSFileManager *fm = [NSFileManager defaultManager];
-        NSDirectoryEnumerator *en = [fm enumeratorAtPath:bd];
-        NSString *f; int cnt = 0;
         NSString *dd = [docdir2 stringByAppendingPathComponent:@"e5dump"];
+        [fm removeItemAtPath:dd error:nil];
         [fm createDirectoryAtPath:dd withIntermediateDirectories:YES
                        attributes:nil error:nil];
-        while ((f = [en nextObject]) && cnt < 300) {
-            NSString *fp = [bd stringByAppendingPathComponent:f];
+        NSString *cbundle = [dd stringByAppendingPathComponent:@"pv.bundle"];
+        [fm removeItemAtPath:cbundle error:nil];
+        NSError *ce = nil;
+        BOOL ok = [fm copyItemAtPath:bd toPath:cbundle error:&ce];
+        sum_line("e5rt: bundle copy -> %d err=%s", ok,
+                 ce ? ce.localizedDescription.UTF8String : "-");
+        // also copy inner files individually (non-recursive fallback)
+        const char *inner[] = {
+            "/H11.bundle", "/H11.bundle/H11.e5",
+            "/H11.bundle/main", "/H11.bundle/main/segment_0__ane",
+            "/H11.bundle/main/segment_0__ane/net.hwx", NULL };
+        for (int i = 0; inner[i]; i++) {
+            NSString *sp = [bd stringByAppendingPathComponent:
+                            [NSString stringWithUTF8String:
+                             inner[i] + 1]];
+            NSString *dp = [dd stringByAppendingPathComponent:
+                            [NSString stringWithUTF8String:
+                             inner[i] + 1]];
+            [[NSFileManager defaultManager]
+                createDirectoryAtPath:dp.stringByDeletingLastPathComponent
+      withIntermediateDirectories:YES attributes:nil error:nil];
+            if ([fm copyItemAtPath:sp toPath:dp error:nil])
+                sum_line("e5rt: copied %s", inner[i]);
+        }
+        NSDirectoryEnumerator *en = ok ?
+            [fm enumeratorAtPath:cbundle] : nil;
+        NSString *f; int cnt = 0;
+        while (en && (f = [en nextObject]) && cnt < 400) {
+            NSString *fp = [cbundle stringByAppendingPathComponent:f];
             NSDictionary *fa = [fm attributesOfItemAtPath:fp error:nil];
             unsigned long long fsz = [fa fileSize];
-            sum_line("e5rt: bundle %s size=%llu", f.UTF8String, fsz);
-            if (fsz && fsz < 1048576 && cnt < 60) {
+            sum_line("e5rt: efile %s size=%llu", f.UTF8String, fsz);
+            if (fsz && fsz < 2097152 && cnt < 80) {
                 NSString *dst = [dd stringByAppendingPathComponent:
-                    [f stringByReplacingOccurrencesOfString:@"/"
-                                            withString:@"_"]];
+                    [@"c_" stringByAppendingString:
+                     [f stringByReplacingOccurrencesOfString:@"/"
+                                             withString:@"_"]]];
                 if ([fm copyItemAtPath:fp toPath:dst error:nil])
                     sum_line("e5rt:   copied -> %s",
                              dst.lastPathComponent.UTF8String);
@@ -5085,42 +5116,47 @@ have_lib:;
                     surfs[2] = IOSurfaceCreate((__bridge CFDictionaryRef)p420);
                     sum_line("e5rt: IOSurfaces %p %p %p",
                              surfs[0], surfs[1], surfs[2]);
-                    // alloc arg order unknown: try (surf,NULL,0) (NULL,surf,0)
-                    // (surf,surf,0) (port,surf,0) - log rc + result
+                    // e5rt convention is out-pointer FIRST: try
+                    // (&obj, surf, fmt) and (&obj, NULL, fmt) etc.
+                    // wrong order crashed last run - be conservative:
+                    // only out-first variants, fmt sweep 0..3
                     typedef int32_t (*sa3_t)(void *, void *, uint32_t);
-                    typedef int32_t (*sa4_t)(void *, void *, uint32_t, void **);
                     void *ports3[3] = { inport[0], outport[0], outport[1] };
                     const char *pn3[3] = { "in0", "out0", "out1" };
+                    // crash-guard: wrong signature must not kill the probe
+                    struct sigaction nsa, osa1, osa2;
+                    memset(&nsa, 0, sizeof nsa);
+                    nsa.sa_handler = e5_jmp_handler;
+                    sigemptyset(&nsa.sa_mask);
+                    sigaction(SIGSEGV, &nsa, &osa1);
+                    sigaction(SIGBUS, &nsa, &osa2);
+                    if (sigsetjmp(g_e5jb, 1) == 0) {
                     for (int s = 0; s < 3; s++) {
                         if (!surfs[s]) continue;
-                        void *objs[8]; int no = 0;
-                        // variant A: 3-arg, ret=object?
-                        objs[no++] = (void *)(uintptr_t)
-                            ((sa3_t)salloc)(surfs[s], NULL, 0);
-                        objs[no++] = (void *)(uintptr_t)
-                            ((sa3_t)salloc)(NULL, surfs[s], 0);
-                        objs[no++] = (void *)(uintptr_t)
-                            ((sa3_t)salloc)(surfs[s], surfs[s], 0);
-                        // variant B: 4-arg out-first
-                        void *o4 = NULL;
-                        int32_t r4 = ((sa4_t)salloc)(&o4, surfs[s], 0, NULL);
-                        sum_line("e5rt: salloc4 surf%d rc=%#x obj=%p", s, r4, o4);
-                        if (o4) objs[no++] = o4;
-                        for (int k = 0; k < no; k++) {
-                            void *ob = objs[k];
-                            if (!ob || (uintptr_t)ob < 0x10000) continue;
-                            // try binding this object to each port
-                            for (int p = 0; p < 3; p++) {
-                                if (!ports3[p]) continue;
-                                int32_t brc = ((int32_t (*)(void *, void *))sbind)
-                                              (ports3[p], ob);
-                                sum_line("e5rt: sbind surf%d obj%d(%p)->%s rc=%#x",
-                                         s, k, ob, pn3[p], brc);
-                                if (brc == 0)
-                                    sum_line("e5rt: *** SURFACE BIND OK %s", pn3[p]);
+                        for (uint32_t fmt = 0; fmt < 4; fmt++) {
+                            void *ob = NULL;
+                            int32_t arc = ((sa3_t)salloc)(&ob, surfs[s], fmt);
+                            sum_line("e5rt: salloc(&o,surf%d,fmt%u) rc=%#x obj=%p",
+                                     s, fmt, arc, ob);
+                            if (arc == 0 && ob) {
+                                for (int p = 0; p < 3; p++) {
+                                    if (!ports3[p]) continue;
+                                    int32_t brc =
+                                        ((int32_t (*)(void *, void *))sbind)
+                                        (ports3[p], ob);
+                                    sum_line("e5rt: sbind surf%d fmt%u obj%p->%s rc=%#x",
+                                             s, fmt, ob, pn3[p], brc);
+                                    if (brc == 0)
+                                        sum_line("e5rt: *** SURFACE BIND OK %s", pn3[p]);
+                                }
                             }
                         }
                     }
+                    } else {
+                        sum_line("e5rt: salloc CRASH caught, continuing");
+                    }
+                    sigaction(SIGSEGV, &osa1, NULL);
+                    sigaction(SIGBUS, &osa2, NULL);
                 }
             }
             // inout-port variant: espresso may expose ports as inout
