@@ -4545,6 +4545,7 @@ static void e5rt_probe(void)
     NSData *bdat = nil; NSMutableData *pdat = nil; uint32_t *subp = NULL;
     const char *cands[8]; int nc = 0; void *lib = NULL; int32_t rc = 0;
     uint32_t nfun = 0; void *func = NULL, *execfn = NULL;
+    const char *best = NULL; void *o1 = NULL, *o2 = NULL;
     log_line("[i] e5rt: Espresso direct-load probe start\n");
     esp = dlopen("/System/Library/PrivateFrameworks/"
                  "Espresso.framework/Espresso", RTLD_NOW);
@@ -4598,13 +4599,41 @@ static void e5rt_probe(void)
     cands[nc++] = b1;
     snprintf(b2, sizeof b2, "%ssmartcam_5_2_0.H11.E5.espresso.bundle/H11.bundle/H11.e5", IB);
     cands[nc++] = b2;
+    // arg-permutation sweep on the best candidate (H11.e5)
+    best =
+        "/System/Library/ImagingNetworks/"
+        "personsemantics-preview.H11.E5.espresso.bundle/H11.bundle/H11.e5";
     for (int ci = 0; ci < nc; ci++) {
         lib = NULL; rc = -1;
         typedef int32_t (*lc_t)(const char *, void *);
         rc = ((lc_t)sym[0])(cands[ci], &lib);
-        sum_line("e5rt: libCreate(%s) rc=%#x lib=%p",
+        sum_line("e5rt: libCreate2(%s) rc=%#x lib=%p",
                  cands[ci], rc, lib);
         if (rc == 0 && lib) break;
+    }
+    if (!lib) {
+        // try 3-arg permutations on best path
+        typedef int32_t (*l3_t)(void *, void *, void *);
+        lib = NULL;
+        rc = ((l3_t)sym[0])(best, NULL, &lib);
+        sum_line("e5rt: libCreate3(path,NULL,&lib) rc=%#x lib=%p", rc, lib);
+        if (rc || !lib) {
+            lib = NULL;
+            rc = ((l3_t)sym[0])(NULL, best, &lib);
+            sum_line("e5rt: libCreate3(NULL,path,&lib) rc=%#x lib=%p", rc, lib);
+        }
+        if (rc || !lib) {
+            lib = NULL;
+            rc = ((l3_t)sym[0])(best, &lib, NULL);
+            sum_line("e5rt: libCreate3(path,&lib,NULL) rc=%#x lib=%p", rc, lib);
+        }
+        if (rc || !lib) {
+            lib = NULL;
+            o1 = malloc(0x100); memset(o1, 0, 0x100);
+            rc = ((l3_t)sym[0])(best, o1, &lib);
+            sum_line("e5rt: libCreate3(path,opts0,&lib) rc=%#x lib=%p", rc, lib);
+            free(o1);
+        }
     }
     if (!lib) goto out;
     // num functions
