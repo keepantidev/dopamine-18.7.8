@@ -4571,3 +4571,16 @@ IOSurface ([po+0x50]) into victim ptr-field -> victim fake-object ->
 arbitrary r/w -> wrap as kreadbuf/kwritebuf + physmap (IOSurface_map_
 withCacheMode like momentarius/utils.c) -> fill gPrimitives -> slot into
 OurSword module (rename/repurpose) -> momentarius -> Dopamine JB.
+
+=== weightBufs kread/kwrite mechanism (reference for ANE->rw) ===
+krw uses a CORRUPTED IOSurface (krw.surface_id) + shared mem page
+(krw.shm_uaddr mapped into kernel):
+  kwrite64(addr,val): *(u64*)(shm_uaddr+0x360)=addr;
+    set_indexed_timestamp(iosurface,sid,0,val) -> writes val to addr
+  kread64(addr): *(u64*)(shm_uaddr+0xc0)=addr-0x14;
+    iosurface_get_use_count -> returns *(u32*)addr
+=> arbitrary r/w via normal IOSurface API once the IOSurface's
+   indexed-timestamp/use-count table ptrs are redirected to shm_uaddr.
+Our ANE bug writes kernel-VA-of-our-IOSurface-data into a victim ptr
+field -> fake/corrupted IOSurface -> same technique -> kread/kwrite.
+All reference code present in repo (weightBufs/exploit/*.c,h,m).
