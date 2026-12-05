@@ -4294,6 +4294,7 @@ static void anehwx_probe(void)
     NSString *sys_hwx = nil, *sp = nil, *bhwx = nil;
     FILE *sf = NULL; uint32_t mh[7];
     NSData *raw = nil; NSMutableData *md0 = nil; uint32_t *subp = NULL;
+    NSString *compute_hwx = nil, *target = nil; uint32_t compute_sub = 0;
 
     log_line("[i] anehwx: HWX direct-load probe start\n");
     fw = dlopen("/System/Library/PrivateFrameworks/"
@@ -4311,79 +4312,50 @@ static void anehwx_probe(void)
     } @catch (...) {}
     sum_line("anehwx: aneSubType=%s", sub ? sub.UTF8String : "?");
 
-    // 2. read cpusubtype from a system H11 .hwx (weightBufs getAneSubtype)
+    // 2. dump magic/cpu/subtype of every system .hwx + our ane_hwx.bin
     imgdir = @"/System/Library/ImagingNetworks";
     files = [[NSFileManager defaultManager]
              contentsOfDirectoryAtPath:imgdir error:nil];
     cands = [NSMutableArray array];
-    for (NSString *f in files) {
-        if (![f.pathExtension isEqualToString:@"hwx"]) continue;
-        [cands addObject:f];
-        if (!sys_hwx && sub && [f.uppercaseString containsString:sub])
-            sys_hwx = f;
+    for (NSString *f in files)
+        if ([f.pathExtension isEqualToString:@"hwx"]) [cands addObject:f];
+    sum_line("anehwx: %lu .hwx files", (unsigned long)cands.count);
+    for (NSString *f in cands) {
+        NSString *p = [imgdir stringByAppendingPathComponent:f];
+        sf = fopen(p.fileSystemRepresentation, "rb");
+        if (!sf) continue;
+        fread(mh, 4, 8, sf); fclose(sf);
+        sum_line("anehwx:   %s magic=%#x cpu=%#x sub=%#x",
+                 f.UTF8String, mh[0], mh[1], mh[2]);
+        if ((mh[0]==0xfeedfacf || mh[0]==0xbeefface || mh[0]==0xcffaedfe)
+            && !compute_hwx) { compute_hwx = p; compute_sub = mh[2]; }
     }
-    if (!sys_hwx && cands.count) sys_hwx = cands[0];
-    sum_line("anehwx: %lu .hwx, sys=%s", (unsigned long)cands.count,
-             sys_hwx ? sys_hwx.UTF8String : "none");
-    if (sys_hwx) {
-        sp = [imgdir stringByAppendingPathComponent:sys_hwx];
-        sf = fopen(sp.fileSystemRepresentation, "rb");
-        if (sf) {
-            fread(mh, 4, 7, sf); fclose(sf);
-            sys_subtype = mh[2];   // cpusubtype @ offset 8
-            sum_line("anehwx: sys cpusubtype=%#x", sys_subtype);
-        }
+    bhwx = [[NSBundle mainBundle] pathForResource:@"ane_hwx" ofType:@"bin"];
+    if (bhwx) {
+        sf = fopen(bhwx.fileSystemRepresentation, "rb");
+        if (sf) { fread(mh,4,8,sf); fclose(sf);
+            sum_line("anehwx:   ane_hwx.bin magic=%#x cpu=%#x sub=%#x",
+                     mh[0],mh[1],mh[2]); }
     }
 
-    // 3. load BUNDLED ane_hwx.bin (weightBufs raw ANE Mach-O) via in-memory path
-    bhwx = [[NSBundle mainBundle] pathForResource:@"ane_hwx"
-                                                     ofType:@"bin"];
-    if (!bhwx) { sum_line("anehwx: ane_hwx.bin missing"); goto out; }
-    tmp = NSTemporaryDirectory();
-    dst = [tmp stringByAppendingPathComponent:@"model.hwx"];
-    // copy + patch cpusubtype if we learned the right one
-    raw = [NSData dataWithContentsOfFile:bhwx];
-    md0 = [raw mutableCopy];
-    if (sys_subtype && md0.length > 12) {
-        subp = (uint32_t *)((uint8_t *)md0.mutableBytes + 8);
-        sum_line("anehwx: patch cpusubtype %#x -> %#x", *subp, sys_subtype);
-        *subp = sys_subtype;
-    }
-    [md0 writeToFile:dst atomically:YES];
+    // 3. try direct file-URL loadModel on a real compute .hwx (else bundled)
+    target = compute_hwx ? compute_hwx : bhwx;
+    if (!target) { sum_line("anehwx: no compute hwx target"); goto out; }
+    sum_line("anehwx: target=%s", target.UTF8String);
     anec = ((id(*)(id,SEL))objc_msgSend)(CL, @selector(sharedConnection));
     if (!anec) { sum_line("anehwx: no sharedConnection"); goto out; }
-
-    murl = [NSURL fileURLWithPath:tmp isDirectory:YES];
+    murl = [NSURL fileURLWithPath:target isDirectory:NO];
     md = ((id(*)(id,SEL,id,id))objc_msgSend)(
         MD, @selector(modelAtURL:key:), murl, @"");
-    sum_line("anehwx: modelAtURL -> %s", md ? "ok" : "nil");
-    if (!md) goto out;
-
-    // attempt A: in-memory loadModel
-    opts = @{@"kANEFIsInMemoryModelTypeKey": tmp};
-    ok = ((BOOL(*)(id,SEL,id,id,unsigned,NSError**))objc_msgSend)(
-        anec, @selector(loadModel:options:qos:error:), md, opts, 2, &err);
-    @try { ph = ((unsigned long long(*)(id,SEL))objc_msgSend)(
-              md, @selector(programHandle)); } @catch (...) {}
-    sum_line("anehwx: loadA ok=%d handle=%#llx err=%s", ok, ph, nserr_str(err));
-
-    // attempt B: cached in-memory variant
-    if (!ph) {
-        memset(trav, 0, sizeof(trav));
-        snprintf(trav, sizeof(trav),
-                 "../../../../../../../../../../../../../%s", tmp.UTF8String);
-        opts2 = @{
-            @"kANEFInMemoryModelIsCachedKey": @YES,
-            @"kANEFIsInMemoryModelTypeKey":
-                [NSString stringWithCString:trav encoding:NSUTF8StringEncoding],
-        };
-        err = nil;
+    sum_line("anehwx: modelAtURL(file) -> %s", md ? "ok" : "nil");
+    if (md) {
+        opts = @{};
         ok = ((BOOL(*)(id,SEL,id,id,unsigned,NSError**))objc_msgSend)(
-            anec, @selector(loadModel:options:qos:error:), md, opts2, 1, &err);
-        ph = 0;
+            anec, @selector(loadModel:options:qos:error:), md, opts, 2, &err);
         @try { ph = ((unsigned long long(*)(id,SEL))objc_msgSend)(
                   md, @selector(programHandle)); } @catch (...) {}
-        sum_line("anehwx: loadB ok=%d handle=%#llx err=%s", ok, ph, nserr_str(err));
+        sum_line("anehwx: loadFile ok=%d handle=%#llx err=%s",
+                 ok, ph, nserr_str(err));
     }
 
     // 4. DeviceOpen on H11ANEIn if we got a handle (safe, no request)
