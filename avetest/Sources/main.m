@@ -4141,6 +4141,10 @@ static void ane_safe_probe(void)
 {
     // mirror sum_line -> log file so diagnostics are pullable via AFC
 #define sum_line(...) do { char _sb[512]; snprintf(_sb, sizeof(_sb), __VA_ARGS__); log_line("%s\n", _sb); } while(0)
+    // C-string NSError dump (@% does not work through snprintf)
+    #define NSERRSTR(e) ((e) ? [[NSString stringWithFormat:@"%@|%@|%ld|%@",
+        (e).domain, (e).localizedDescription, (long)(e).code,
+        (e).userInfo] UTF8String] : "nil")
     log_line("[i] anesafe: SAFE ANE probe start (valid reqs only)\n");
     static void *ane_fw;
     if (!ane_fw)
@@ -4184,22 +4188,14 @@ static void ane_safe_probe(void)
     NSError *err = nil;
     BOOL cok = ((BOOL (*)(id,SEL,id,id,unsigned,NSError**))objc_msgSend)(
         anec, @selector(compileModel:options:qos:error:), md, opts, 2, &err);
-    sum_line("anesafe: compile ok=%d err=%@", cok,
-             err ? [NSString stringWithFormat:@"%@|%@|%ld",
-                    err.domain, err.localizedDescription,
-                    (long)err.code] : @"nil");
-    if (err) sum_line("anesafe: compile userInfo=%@", err.userInfo);
+    sum_line("anesafe: compile ok=%d err=%s", cok, NSERRSTR(err));
     err = nil;
     BOOL lok = ((BOOL (*)(id,SEL,id,id,unsigned,NSError**))objc_msgSend)(
         anec, @selector(doLoadModel:options:qos:error:), md, opts, 2, &err);
     unsigned long long ph = 0;
     @try { ph = ((unsigned long long (*)(id,SEL))objc_msgSend)(
               md, @selector(programHandle)); } @catch (...) {}
-    sum_line("anesafe: load ok=%d handle=%#llx err=%@", lok, ph,
-             err ? [NSString stringWithFormat:@"%@|%@|%ld",
-                    err.domain, err.localizedDescription,
-                    (long)err.code] : @"nil");
-    if (err) sum_line("anesafe: load userInfo=%@", err.userInfo);
+    sum_line("anesafe: load ok=%d handle=%#llx err=%s", lok, ph, NSERRSTR(err));
     if (!ph) { log_line("[i] anesafe: no programHandle, skip\n"); return; }
 
     IOSurfaceRef inout = ane_mk_surface(0x4000, 0x4000);
@@ -4270,6 +4266,7 @@ static void ane_safe_probe(void)
     IOServiceClose(conn);
     log_line("[i] anesafe: done\n");
 #undef sum_line
+#undef NSERRSTR
 }
 
 // ===== CVE-2026-28819: Skywalk/AppleBCM packet_copy OOB write =====
