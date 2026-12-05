@@ -5258,7 +5258,10 @@ have_lib:;
                     tr = ((trt_t)trait_f)(pt);
                 }
                 sum_line("e5rt: canon %s%d trait=%d", pnam[pi], pi, tr);
-                // ---- tensor path ----
+                int do_tensor = (tr == 1 || tr < 0);
+                int do_surf   = (tr != 1);
+                // ---- tensor path (own crash guard) ----
+                if (do_tensor && sigsetjmp(g_e5jb, 1) == 0) {
                 void *td = NULL;
                 if (tdf) ((int32_t (*)(void **, void *))tdf)(&td, pt);
                 if ((!td || td == (void *)-1) && e_rtd) {
@@ -5336,9 +5339,20 @@ have_lib:;
                                  pnam[pi], pi, arc);
                     }
                 }
-                // ---- surface path ----
+                } else if (do_tensor) {
+                    sum_line("e5rt: canon %s%d tensor CRASH caught", pnam[pi], pi);
+                }
+                // ---- surface path (own crash guard; e5rt C API first) ----
+                if (do_surf && sigsetjmp(g_e5jb, 1) == 0) {
                 void *sd = NULL;
-                if (sdf) ((int32_t (*)(void **, void *))sdf)(&sd, pt);
+                if (e_rsd) {
+                    sd = NULL;
+                    typedef int32_t (*rsd_t)(void *, void **);
+                    int32_t xrc = ((rsd_t)e_rsd)(pt, &sd);
+                    sum_line("e5rt: canon %s%d rsd rc=%#x sd=%p",
+                             pnam[pi], pi, xrc, sd);
+                }
+                if (!sd && sdf) ((int32_t (*)(void **, void *))sdf)(&sd, pt);
                 if (!sd && e_rsd) {
                     sd = NULL;
                     typedef int32_t (*rsd_t)(void *, void **);
@@ -5418,6 +5432,9 @@ have_lib:;
                             CFRelease(isr);
                         }
                     }
+                }
+                } else if (do_surf) {
+                    sum_line("e5rt: canon %s%d surf CRASH caught", pnam[pi], pi);
                 }
             }
             // stash canon-bound buffers into the sweep arrays so execute
