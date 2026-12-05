@@ -4703,10 +4703,11 @@ static void e5rt_probe(void)
     }
     if (!lib) goto out;
 have_lib:;
-    // num functions
-    typedef int32_t (*gn_t)(void *, uint32_t *);
-    nfun = 0;
-    rc = ((gn_t)sym[1])(lib, &nfun);
+    // num functions (uint64_t out per ANEForge e5rt_api.h)
+    uint64_t nfun64 = 0;
+    typedef int32_t (*gn_t)(void *, uint64_t *);
+    rc = ((gn_t)sym[1])(lib, &nfun64);
+    nfun = (uint32_t)nfun64;
     sum_line("e5rt: numFunctions rc=%#x n=%u", rc, nfun);
     if (!nfun) goto out;
     // retain "main" (idx0 failed before; name works)
