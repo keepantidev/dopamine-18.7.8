@@ -4204,7 +4204,35 @@ static void ane_safe_probe(void)
     @try { ph = ((unsigned long long (*)(id,SEL))objc_msgSend)(
               md, @selector(programHandle)); } @catch (...) {}
     sum_line("anesafe: load ok=%d handle=%#llx err=%s", lok, ph, nserr_str(err));
-    if (!ph) { log_line("[i] anesafe: no programHandle, skip\n"); return; }
+    if (!ph) {
+        // fallback: precompiled .mlmodelc (model.espresso.net inside) -
+        // skip compileModel, go straight to doLoadModel.
+        NSString *mcdir = [[NSBundle mainBundle] pathForResource:
+                           @"XVRC27_254in_1out_addchain" ofType:@"mlmodelc"];
+        if (!mcdir) mcdir = [[[NSBundle mainBundle] resourcePath]
+            stringByAppendingPathComponent:@"XVRC27_254in_1out_addchain.mlmodelc"];
+        sum_line("anesafe: mlmodelc fallback dir=%s", mcdir.UTF8String);
+        NSURL *murl = [NSURL fileURLWithPath:mcdir isDirectory:YES];
+        NSDictionary *opts2 = @{
+            @"kANEFModelCacheIdentifierUsingSourceURLKey": @YES,
+            @"kANEFModelType": @"kANEFModelPreCompiled",
+        };
+        id md2 = ((id (*)(id,SEL,id,id,id,id))objc_msgSend)(
+            ANEModel, @selector(modelAtURLWithSourceURL:sourceURL:key:cacheURLIdentifier:),
+            murl, murl, key, nil);
+        if (md2) {
+            NSError *err2 = nil;
+            BOOL lok2 = ((BOOL (*)(id,SEL,id,id,unsigned,NSError**))objc_msgSend)(
+                anec, @selector(doLoadModel:options:qos:error:), md2, opts2, 2, &err2);
+            unsigned long long ph2 = 0;
+            @try { ph2 = ((unsigned long long (*)(id,SEL))objc_msgSend)(
+                      md2, @selector(programHandle)); } @catch (...) {}
+            sum_line("anesafe: mlmodelc load ok=%d handle=%#llx err=%s",
+                     lok2, ph2, nserr_str(err2));
+            if (ph2) { md = md2; ph = ph2; }
+        } else sum_line("anesafe: mlmodelc modelAtURL nil");
+        if (!ph) { log_line("[i] anesafe: no programHandle, skip\n"); return; }
+    }
 
     IOSurfaceRef inout = ane_mk_surface(0x4000, 0x4000);
     IOSurfaceRef wsurf = ane_mk_surface(0x4000, 0x4000);
@@ -4543,9 +4571,14 @@ static void e5rt_probe(void)
     void *sym[16]; int ns = 0;
     NSString *docdir2 = nil, *tmpp = nil, *bhw = nil;
     NSData *bdat = nil; NSMutableData *pdat = nil; uint32_t *subp = NULL;
-    const char *cands[8]; int nc = 0; void *lib = NULL; int32_t rc = 0;
+    const char *cands[16]; int nc = 0; void *lib = NULL; int32_t rc = 0;
     uint32_t nfun = 0; void *func = NULL, *execfn = NULL;
     const char *best = NULL; void *o1 = NULL, *o2 = NULL;
+    void *s2[20]; int n2 = 0;
+    void *op_opts = NULL, *op = NULL, *stream = NULL;
+    void *inport[8], *outport[8], *inbuf[8], *outbuf[8];
+    uint64_t nin = 0, nout = 0; void *dbp = NULL; uint64_t dsz = 0;
+    void *lib0 = NULL;
     log_line("[i] e5rt: Espresso direct-load probe start\n");
     esp = dlopen("/System/Library/PrivateFrameworks/"
                  "Espresso.framework/Espresso", RTLD_NOW);
@@ -4588,7 +4621,7 @@ static void e5rt_probe(void)
     }
     const char *IB = "/System/Library/ImagingNetworks/";
     // E5 bundle forms - DISTINCT buffers (reuse corrupted earlier cands)
-    static char cb[8][512];
+    static char cb[16][512];
     snprintf(cb[0], 512, "%spersonsemantics-preview.H11.E5.espresso.bundle", IB);
     snprintf(cb[1], 512, "%spersonsemantics-preview.H11.E5.espresso.bundle/H11.bundle", IB);
     snprintf(cb[2], 512, "%spersonsemantics-preview.H11.E5.espresso.bundle/H11.bundle/H11.e5", IB);
@@ -4597,7 +4630,17 @@ static void e5rt_probe(void)
     snprintf(cb[5], 512, "%spersonsemantics-u8-v3.H11.E5.espresso.bundle/H11.bundle/H11.e5", IB);
     snprintf(cb[6], 512, "%ssmartcam_5_2_0.H11.E5.espresso.bundle", IB);
     snprintf(cb[7], 512, "%ssmartcam_5_2_0.H11.E5.espresso.bundle/H11.bundle/H11.e5", IB);
-    for (int i = 0; i < 8; i++) cands[nc++] = cb[i];
+    nc = 8;
+    for (int i = 0; i < 8; i++) cands[i] = cb[i];
+    if (tmpp) { snprintf(cb[nc],512,"%s",tmpp.UTF8String); cands[nc]=cb[nc]; nc++; } // patched hwx
+    if (bhw)  { snprintf(cb[nc],512,"%s",bhw.UTF8String);  cands[nc]=cb[nc]; nc++; } // raw hwx
+    snprintf(cb[nc],512,"%spersonsemantics-preview.H11.E5.espresso.bundle/H11.bundle/main/segment_0__ane/net.hwx",IB);
+    cands[nc]=cb[nc]; nc++;
+    NSString *mc = [[NSBundle mainBundle] pathForResource:
+                    @"XVRC27_254in_1out_addchain" ofType:@"mlmodelc"];
+    if (!mc) mc = [[NSBundle mainBundle].resourcePath
+        stringByAppendingPathComponent:@"XVRC27_254in_1out_addchain.mlmodelc"];
+    snprintf(cb[nc],512,"%s",mc.UTF8String); cands[nc]=cb[nc]; nc++; // mlmodelc dir
     // arg-permutation sweep on the best candidate (H11.e5)
     best = cb[0];   // .bundle directory - most likely libCreate input
     for (int ci = 0; ci < nc; ci++) {
@@ -4606,8 +4649,9 @@ static void e5rt_probe(void)
         rc = ((lc_t)sym[0])(&lib, cands[ci]);
         sum_line("e5rt: libCreate2(%s) rc=%#x lib=%p",
                  cands[ci], rc, lib);
-        if (rc == 0 && lib) break;
+        if (rc == 0 && lib && !lib0) lib0 = lib;
     }
+    lib = lib0;
     if (!lib) {
         // try 3-arg permutations on best path
         typedef int32_t (*l3_t)(void *, void *, void *);
@@ -4665,23 +4709,139 @@ have_lib:;
     rc = ((gn_t)sym[1])(lib, &nfun);
     sum_line("e5rt: numFunctions rc=%#x n=%u", rc, nfun);
     if (!nfun) goto out;
-    // retain function 0 (guess: index or name?)
-    typedef int32_t (*rf_t)(void *, uint32_t, void *);
-    rc = ((rf_t)sym[3])(lib, 0, &func);
-    sum_line("e5rt: retainFunc(idx0) rc=%#x func=%p", rc, func);
-    if (rc != 0 || !func) {
-        typedef int32_t (*rfn_t)(void *, const char *, void *);
-        rc = ((rfn_t)sym[3])(lib, "main", &func);
-        sum_line("e5rt: retainFunc(name=main) rc=%#x func=%p", rc, func);
-        if (rc != 0 || !func) goto out;
+    // retain "main" (idx0 failed before; name works)
+    typedef int32_t (*rfn_t)(void *, const char *, void *);
+    rc = ((rfn_t)sym[3])(lib, "main", &func);
+    sum_line("e5rt: retainFunc(main) rc=%#x func=%p", rc, func);
+    if (rc != 0 || !func) goto out;
+    // load_for_execution is deprecated upstream (rc=2 expected) - skip it.
+    // FULL DISPATCH (ANEForge recipe): op_options -> operation -> ports ->
+    // buffers -> stream -> execute_sync. This is what actually loads the
+    // program into the ANE execution context.
+    {
+        const char *ps[] = {
+            "e5rt_precompiled_compute_op_create_options_create_with_program_function",
+            "e5rt_precompiled_compute_op_create_options_set_operation_name",
+            "e5rt_precompiled_compute_op_create_options_set_allocate_intermediate_buffers",
+            "e5rt_execution_stream_operation_create_precompiled_compute_operation_with_options",
+            "e5rt_execution_stream_operation_retain_input_port",
+            "e5rt_execution_stream_operation_retain_output_port",
+            "e5rt_execution_stream_operation_prepare_op_for_encode",
+            "e5rt_execution_stream_create",
+            "e5rt_execution_stream_encode_operation",
+            "e5rt_execution_stream_execute_sync",
+            "e5rt_buffer_object_alloc",
+            "e5rt_buffer_object_get_data_ptr",
+            "e5rt_io_port_bind_buffer_object",
+            "e5rt_program_function_get_num_extern_inputs",
+            "e5rt_program_function_get_num_extern_outputs",
+            "e5rt_program_function_get_extern_input_names",
+            "e5rt_program_function_get_extern_output_names",
+            "e5rt_execution_stream_operation_retain_inout_port",
+            NULL };
+        for (int i = 0; ps[i] && n2 < 20; i++) {
+            s2[n2] = dlsym(esp, ps[i]);
+            sum_line("e5rt:   %-62s -> %p", ps[i], s2[n2]);
+            n2++;
+        }
     }
-    // load for execution
-    typedef int32_t (*lf_t)(void *, void *, void *);
-    execfn = NULL;
-    rc = ((lf_t)sym[4])(func, NULL, &execfn);
-    sum_line("e5rt: loadForExec rc=%#x execfn=%p", rc, execfn);
-    if (rc == 0 && execfn)
-        sum_line("e5rt: *** GOT execfn - ANE program likely loaded ***");
+    // extern port counts: guess (func, &count)
+    if (s2[13]) {
+        typedef int32_t (*ec_t)(void *, uint64_t *);
+        rc = ((ec_t)s2[13])(func, &nin);
+        sum_line("e5rt: numExternInputs rc=%#x n=%llu", rc,
+                 (unsigned long long)nin);
+        rc = ((ec_t)s2[14])(func, &nout);
+        sum_line("e5rt: numExternOutputs rc=%#x n=%llu", rc,
+                 (unsigned long long)nout);
+    }
+    // op options -> operation
+    if (s2[0] && s2[3]) {
+        typedef int32_t (*oc_t)(void *, void *);
+        typedef int32_t (*sn_t)(void *, const char *);
+        typedef int32_t (*ab_t)(void *, int);
+        rc = ((oc_t)s2[0])(&op_opts, func);
+        sum_line("e5rt: opOptionsCreate rc=%#x opts=%p", rc, op_opts);
+        if (rc == 0 && op_opts) {
+            if (s2[1]) { rc = ((sn_t)s2[1])(op_opts, "main");
+                sum_line("e5rt: setOpName rc=%#x", rc); }
+            if (s2[2]) { rc = ((ab_t)s2[2])(op_opts, 1);
+                sum_line("e5rt: setAllocInterm rc=%#x", rc); }
+            rc = ((oc_t)s2[3])(&op, op_opts);
+            sum_line("e5rt: opCreate rc=%#x op=%p", rc, op);
+        }
+    }
+    if (op && s2[4] && s2[5]) {
+        // port name discovery: try candidates, log which retain_* hits
+        static const char *pn[] = {
+            "input","output","in","out","x","y","data","image","source",
+            "result","main","input0","input1","input2","input3",
+            "output0","output1","output2","output3",
+            "293bdc1f04ed53222ad81ce2f31e4b37@output",
+            "abc6c1daccb4856d5e9a5e9a120e6055@output",
+            "image__Placeholder__0","tensor","features", NULL };
+        typedef int32_t (*rp_t)(void *, const char *, void **);
+        int ih = 0, oh = 0;
+        for (int i = 0; pn[i]; i++) {
+            void *p = NULL;
+            rc = ((rp_t)s2[4])(op, pn[i], &p);
+            if (rc == 0 && p) { inport[ih < 8 ? ih++ : 7] = p;
+                sum_line("e5rt: *** input port '%s' = %p", pn[i], p); }
+            p = NULL;
+            rc = ((rp_t)s2[5])(op, pn[i], &p);
+            if (rc == 0 && p) { outport[oh < 8 ? oh++ : 7] = p;
+                sum_line("e5rt: *** output port '%s' = %p", pn[i], p); }
+        }
+        sum_line("e5rt: ports found in=%d out=%d", ih, oh);
+        // if we got ports: alloc+bind buffers, stream, execute
+        if ((ih || oh) && s2[7] && s2[8] && s2[9] && s2[10] && s2[11]
+            && s2[12]) {
+            typedef int32_t (*ba_t)(void *, uint64_t, uint32_t);
+            typedef int32_t (*gd_t)(void *, void **);
+            typedef int32_t (*bb_t)(void *, void *);
+            typedef int32_t (*se_t)(void *);
+            // bind inputs
+            for (int i = 0; i < ih && i < 8; i++) {
+                inbuf[i] = NULL;
+                rc = ((ba_t)s2[10])(&inbuf[i], 0x10000, 0);
+                sum_line("e5rt: inbuf[%d] alloc rc=%#x buf=%p", i, rc, inbuf[i]);
+                if (rc == 0 && inbuf[i]) {
+                    dbp = NULL;
+                    rc = ((gd_t)s2[11])(inbuf[i], &dbp);
+                    sum_line("e5rt: inbuf[%d] dataPtr rc=%#x ptr=%p", i, rc, dbp);
+                    if (dbp) memset(dbp, 0x41, 0x1000);
+                    rc = ((bb_t)s2[12])(inport[i], inbuf[i]);
+                    sum_line("e5rt: inport[%d] bind rc=%#x", i, rc);
+                }
+            }
+            for (int i = 0; i < oh && i < 8; i++) {
+                outbuf[i] = NULL;
+                rc = ((ba_t)s2[10])(&outbuf[i], 0x10000, 0);
+                sum_line("e5rt: outbuf[%d] alloc rc=%#x buf=%p", i, rc, outbuf[i]);
+                if (rc == 0 && outbuf[i]) {
+                    rc = ((bb_t)s2[12])(outport[i], outbuf[i]);
+                    sum_line("e5rt: outport[%d] bind rc=%#x", i, rc);
+                }
+            }
+            rc = ((int32_t (*)(void *, void *))s2[7])(&stream, NULL);  // try (out,x)
+            sum_line("e5rt: streamCreate(1arg) rc=%#x stream=%p", rc, stream);
+            if (rc != 0 || !stream) {
+                stream = NULL;
+                typedef int32_t (*sc2_t)(void **);
+                rc = ((sc2_t)s2[7])(&stream);
+                sum_line("e5rt: streamCreate(out) rc=%#x stream=%p", rc, stream);
+            }
+            if (stream) {
+                if (s2[6]) { rc = ((se_t)s2[6])(op);
+                    sum_line("e5rt: prepareOp rc=%#x", rc); }
+                typedef int32_t (*ee_t)(void *, void *);
+                rc = ((ee_t)s2[8])(stream, op);
+                sum_line("e5rt: encodeOp rc=%#x", rc);
+                rc = ((se_t)s2[9])(stream);
+                sum_line("e5rt: executeSync rc=%#x", rc);
+            }
+        }
+    }
 out:
 #undef sum_line
 }
