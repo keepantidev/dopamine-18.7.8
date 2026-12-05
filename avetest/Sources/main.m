@@ -4332,22 +4332,23 @@ static void anehwx_probe(void)
                 (const struct mach_header_64 *)_dyld_get_image_header(ii);
             if (!mhdr || mhdr->magic != MH_MAGIC_64) continue;
             intptr_t slide = _dyld_get_image_vmaddr_slide(ii);
-            // first pass: file size = max(fileoff+filesize); also cache segs
+            // DSC images have cache-relative fileoffs -> dump contiguous
+            // VM span instead: [min vmaddr, max vmaddr+vmsize) at slide.
             uintptr_t p = (uintptr_t)mhdr + sizeof(*mhdr);
-            uint64_t fsz = 0;
-            struct { uint64_t va, fo, fsz; } segs[64]; int nseg = 0;
-            for (uint32_t lc = 0; lc < mhdr->ncmds && nseg < 64; lc++) {
+            uint64_t lo = ~0ULL, hi = 0;
+            for (uint32_t lc = 0; lc < mhdr->ncmds; lc++) {
                 const struct load_command *lc_ = (const void *)p;
                 if (lc_->cmd == LC_SEGMENT_64) {
                     const struct segment_command_64 *sg = (const void *)p;
-                    segs[nseg].va = sg->vmaddr; segs[nseg].fo = sg->fileoff;
-                    segs[nseg].fsz = sg->filesize; nseg++;
-                    if (sg->fileoff + sg->filesize > fsz)
-                        fsz = sg->fileoff + sg->filesize;
+                    if (sg->vmsize) {
+                        if (sg->vmaddr < lo) lo = sg->vmaddr;
+                        if (sg->vmaddr + sg->vmsize > hi)
+                            hi = sg->vmaddr + sg->vmsize;
+                    }
                 }
                 p += lc_->cmdsize;
             }
-            if (!fsz || fsz > 0x8000000) continue;
+            if (hi <= lo || hi - lo > 0x10000000) continue;
             const char *base = strrchr(iname, '/');
             base = base ? base + 1 : iname;
             char outn[256]; snprintf(outn, sizeof outn, "fw_%s.bin", base);
@@ -4355,29 +4356,12 @@ static void anehwx_probe(void)
                             [NSString stringWithUTF8String:outn]];
             FILE *of = fopen(op.fileSystemRepresentation, "wb");
             if (!of) { sum_line("anehwx: dump %s fopen fail", base); continue; }
-            uint8_t *buf = calloc(1, fsz);
-            if (!buf) { fclose(of); continue; }
-            // header + load commands live at fileoff 0
-            size_t hdrlen = 0;
-            { // recompute header+cmds length
-                const struct mach_header_64 *h = mhdr;
-                uintptr_t q = (uintptr_t)h + sizeof(*h);
-                for (uint32_t lc = 0; lc < h->ncmds; lc++) {
-                    const struct load_command *c = (const void *)q;
-                    q += c->cmdsize;
-                }
-                hdrlen = q - (uintptr_t)h;
-            }
-            memcpy(buf, mhdr, hdrlen);
-            for (int s = 0; s < nseg; s++) {
-                if (!segs[s].fsz) continue;
-                const uint8_t *src = (const uint8_t *)(segs[s].va + slide);
-                memcpy(buf + segs[s].fo, src, segs[s].fsz);
-            }
-            size_t wr = fwrite(buf, 1, fsz, of);
-            fclose(of); free(buf);
-            sum_line("anehwx: dumped %s fsz=%#llx wrote=%zu",
-                     iname, (unsigned long long)fsz, wr);
+            size_t span = hi - lo;
+            const uint8_t *src = (const uint8_t *)(lo + slide);
+            size_t wr = fwrite(src, 1, span, of);
+            fclose(of);
+            sum_line("anehwx: dumped %s span=%#zx wrote=%zu",
+                     iname, span, wr);
         }
     }
 
