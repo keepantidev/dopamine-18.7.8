@@ -4697,3 +4697,24 @@ relocation noise or unrelated new-code (0x8455878 = +vtable calls).
 packet_copy1/2/flowagg UNCHANGED -> CVE-2026-28819 fix is in a helper/
 caller, OR needs clean 1878<->1879 diff (no 1879 kc locally).
 Deprioritized vs ANE (which already has full recipe).
+
+### REFINEMENT: our write is a FORWARD RELATIVE QWORD-WRITE (huge range)
+- TGT = H11ANEProgramBufferParamsStruct ~0x54000 bytes (weightBufs ref).
+- w20 is u32 -> w20*0x18 up to ~103GB forward from dest=TGT+0xca8.
+- record+0x10 = [po+0x50] lands at dest+w20*0x18+0x10.
+- => NOT limited to zone-adjacent victim; can hit ANY mapped kernel VA
+  above dest, in ~0x18 strides. Only needs: target mapped + w20 correct.
+- weightBufs used integer-UNDERFLOW for arbitrary-offset write; ours is
+  forward-relative but with giant range -> still reaches IOSurfaceClient.
+
+### Final weaponization model (ready, device-bound steps marked)
+  [D] infoleak -> dest(TGT+0xca8) kernel addr + victim IOSurfaceClient addr
+      (CVE-2026-43748 OOB-read stage / SysV msg probe / IOSurface spray scan)
+  [D] desc-spray kalloc.3072 w/ crafted fields:
+        w20 = (victim+0x40 - dest - 0x10)/0x18   (u32, choose stride-aligned)
+        count/gates per record-builder decode (desc+a50+a18+be0)
+  [D] place fake IOSurface struct inside the ANE buffer that [po+0x50]
+      points to (IOSurface data we control): +0x28=IOSurfaceRoot,+0xc0=SharedRO
+  [D] trigger -> qword [po+0x50] overwrites victim->pIOSurface
+  [D] IOSurface sel33 set_indexed_timestamp / sel16 get_use_count -> krw
+  [ready] gPrimitives.kreadbuf/kwritebuf -> OurSword slot -> momentarius
