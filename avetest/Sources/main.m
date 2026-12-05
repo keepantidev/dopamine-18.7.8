@@ -4545,9 +4545,21 @@ static void e5rt_probe(void)
     esp = dlopen("/System/Library/PrivateFrameworks/"
                  "Espresso.framework/Espresso", RTLD_NOW);
     if (!esp) { sum_line("e5rt: dlopen fail %s", dlerror()); goto out; }
+    // runtime base of Espresso __TEXT (mach header) for offset math
+    uintptr_t ebase = 0;
+    for (uint32_t ii = 0; ii < _dyld_image_count(); ii++) {
+        const char *in = _dyld_get_image_name(ii);
+        if (in && strstr(in, "Espresso.framework/Espresso")) {
+            ebase = (uintptr_t)_dyld_get_image_header(ii);
+            sum_line("e5rt: Espresso image base=%#lx", (unsigned long)ebase);
+            break;
+        }
+    }
     for (int i = 0; names[i]; i++) {
         sym[ns] = dlsym(esp, names[i]);
-        sum_line("e5rt:   %-55s -> %p", names[i], sym[ns]);
+        sum_line("e5rt:   %-55s -> %p off=%#lx", names[i], sym[ns],
+                 ebase && sym[ns] ?
+                 (unsigned long)((char *)sym[ns] - (char *)ebase) : 0);
         ns++;
     }
     if (!sym[0] || !sym[4]) { sum_line("e5rt: missing core syms"); goto out; }
