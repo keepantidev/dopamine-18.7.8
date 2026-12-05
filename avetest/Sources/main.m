@@ -4282,18 +4282,26 @@ static void ane_safe_probe(void)
 static void anehwx_probe(void)
 {
 #define sum_line(...) do { char _sb[512]; snprintf(_sb, sizeof(_sb), __VA_ARGS__); log_line("%s\n", _sb); } while(0)
+    void *fw = NULL; Class MD = Nil, CL = Nil, DI = Nil;
+    NSString *sub = nil, *hwx = nil, *imgdir = nil, *hwxpath = nil;
+    NSString *tmp = nil, *dst = nil; NSArray *files = nil;
+    NSMutableArray *cands = nil; id anec = nil, md = nil;
+    NSDictionary *opts = nil, *opts2 = nil; NSError *err = nil;
+    NSURL *murl = nil; BOOL ok = NO; unsigned long long ph = 0;
+    char trav[0x2000]; io_service_t svc = IO_OBJECT_NULL;
+    io_connect_t conn = IO_OBJECT_NULL; kern_return_t okr = 0, dkr = 0;
+    uint8_t dout[88]; size_t dosz = 0;
+
     log_line("[i] anehwx: HWX direct-load probe start\n");
-    void *fw = dlopen("/System/Library/PrivateFrameworks/"
-                      "AppleNeuralEngine.framework/AppleNeuralEngine",
-                      RTLD_NOW);
+    fw = dlopen("/System/Library/PrivateFrameworks/"
+                "AppleNeuralEngine.framework/AppleNeuralEngine", RTLD_NOW);
     if (!fw) { sum_line("anehwx: fw dlopen fail"); goto out; }
-    Class MD = NSClassFromString(@"_ANEModel");
-    Class CL = NSClassFromString(@"_ANEClient");
-    Class DI = NSClassFromString(@"_ANEDeviceInfo");
+    MD = NSClassFromString(@"_ANEModel");
+    CL = NSClassFromString(@"_ANEClient");
+    DI = NSClassFromString(@"_ANEDeviceInfo");
     if (!MD || !CL) { sum_line("anehwx: classes missing"); goto out; }
 
     // 1. ane subtype string (e.g. "H11")
-    NSString *sub = nil;
     @try {
         id st = ((id(*)(id,SEL))objc_msgSend)(DI, @selector(aneSubType));
         if (st) sub = [[st description] uppercaseString];
@@ -4301,11 +4309,10 @@ static void anehwx_probe(void)
     sum_line("anehwx: aneSubType=%s", sub ? sub.UTF8String : "?");
 
     // 2. find system .hwx matching subtype (fallback: any .hwx)
-    NSString *hwx = nil;
-    NSString *imgdir = @"/System/Library/ImagingNetworks";
-    NSArray *files = [[NSFileManager defaultManager]
-                      contentsOfDirectoryAtPath:imgdir error:nil];
-    NSMutableArray *cands = [NSMutableArray array];
+    imgdir = @"/System/Library/ImagingNetworks";
+    files = [[NSFileManager defaultManager]
+             contentsOfDirectoryAtPath:imgdir error:nil];
+    cands = [NSMutableArray array];
     for (NSString *f in files)
         if ([f.pathExtension isEqualToString:@"hwx"])
             [cands addObject:f];
@@ -4314,43 +4321,38 @@ static void anehwx_probe(void)
         if (sub && [f.uppercaseString containsString:sub]) { hwx = f; break; }
     if (!hwx && cands.count) hwx = cands[0];
     if (!hwx) { sum_line("anehwx: no .hwx found"); goto out; }
-    NSString *hwxpath = [imgdir stringByAppendingPathComponent:hwx];
+    hwxpath = [imgdir stringByAppendingPathComponent:hwx];
     sum_line("anehwx: using %s", hwxpath.UTF8String);
 
-    // 3. load via weightBufs in-memory method: copy to tmp/model.hwx
-    NSString *tmp = NSTemporaryDirectory();
-    NSString *dst = [tmp stringByAppendingPathComponent:@"model.hwx"];
+    // 3. copy to tmp/model.hwx then weightBufs in-memory loadModel
+    tmp = NSTemporaryDirectory();
+    dst = [tmp stringByAppendingPathComponent:@"model.hwx"];
     if (![[NSFileManager defaultManager] copyItemAtPath:hwxpath
-                                                  toPath:dst error:nil]) {
-        // fallback: load directly from system path
+                                                  toPath:dst error:nil])
         dst = hwxpath;
-    }
-    id anec = ((id(*)(id,SEL))objc_msgSend)(CL, @selector(sharedConnection));
+    anec = ((id(*)(id,SEL))objc_msgSend)(CL, @selector(sharedConnection));
     if (!anec) { sum_line("anehwx: no sharedConnection"); goto out; }
 
-    // modelAtURL:dir-URL key:@""
-    NSURL *murl = [NSURL fileURLWithPath:tmp isDirectory:YES];
-    id md = ((id(*)(id,SEL,id,id))objc_msgSend)(
+    murl = [NSURL fileURLWithPath:tmp isDirectory:YES];
+    md = ((id(*)(id,SEL,id,id))objc_msgSend)(
         MD, @selector(modelAtURL:key:), murl, @"");
     sum_line("anehwx: modelAtURL -> %s", md ? "ok" : "nil");
     if (!md) goto out;
 
-    // attempt A: in-memory loadModel (weightBufs style)
-    NSDictionary *opts = @{@"kANEFIsInMemoryModelTypeKey": tmp};
-    NSError *err = nil;
-    BOOL ok = ((BOOL(*)(id,SEL,id,id,unsigned,NSError**))objc_msgSend)(
+    // attempt A: in-memory loadModel
+    opts = @{@"kANEFIsInMemoryModelTypeKey": tmp};
+    ok = ((BOOL(*)(id,SEL,id,id,unsigned,NSError**))objc_msgSend)(
         anec, @selector(loadModel:options:qos:error:), md, opts, 2, &err);
-    unsigned long long ph = 0;
     @try { ph = ((unsigned long long(*)(id,SEL))objc_msgSend)(
               md, @selector(programHandle)); } @catch (...) {}
     sum_line("anehwx: loadA ok=%d handle=%#llx err=%s", ok, ph, nserr_str(err));
 
-    // attempt B if A failed: cached in-memory variant
+    // attempt B: cached in-memory variant
     if (!ph) {
-        char trav[0x2000];
+        memset(trav, 0, sizeof(trav));
         snprintf(trav, sizeof(trav),
                  "../../../../../../../../../../../../../%s", tmp.UTF8String);
-        NSDictionary *opts2 = @{
+        opts2 = @{
             @"kANEFInMemoryModelIsCachedKey": @YES,
             @"kANEFIsInMemoryModelTypeKey":
                 [NSString stringWithCString:trav encoding:NSUTF8StringEncoding],
@@ -4364,19 +4366,18 @@ static void anehwx_probe(void)
         sum_line("anehwx: loadB ok=%d handle=%#llx err=%s", ok, ph, nserr_str(err));
     }
 
-    // 4. if we got a handle, try DeviceOpen on H11ANEIn (safe, no request)
+    // 4. DeviceOpen on H11ANEIn if we got a handle (safe, no request)
     if (ph) {
-        io_service_t svc = IOServiceGetMatchingService(
+        svc = IOServiceGetMatchingService(
             kIOMainPortDefault, IOServiceMatching("H11ANEIn"));
-        io_connect_t conn = IO_OBJECT_NULL;
         if (svc) {
-            kern_return_t okr = IOServiceOpen(svc, mach_task_self(), 1, &conn);
+            okr = IOServiceOpen(svc, mach_task_self(), 1, &conn);
             IOObjectRelease(svc);
             if (okr == KERN_SUCCESS && conn) {
                 struct { uint64_t f[2]; } din; memset(&din,0,sizeof din);
                 din.f[0] = ph;
-                uint8_t dout[88]; size_t dosz = sizeof(dout); memset(dout,0,dosz);
-                kern_return_t dkr = IOConnectCallStructMethod(conn, 0,
+                memset(dout,0,sizeof dout); dosz = sizeof(dout);
+                dkr = IOConnectCallStructMethod(conn, 0,
                     &din, sizeof(din), dout, &dosz);
                 sum_line("anehwx: DeviceOpen kr=%#x outsz=%zu", dkr, dosz);
                 IOServiceClose(conn);
