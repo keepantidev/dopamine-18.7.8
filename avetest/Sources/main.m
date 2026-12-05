@@ -5162,6 +5162,228 @@ have_lib:;
                 }
             }
         }
+        // ===== CANONICAL BIND (signatures reversed from CoreML MLE5*) =====
+        // CoreML recipe (MLE5BindEmptyMemoryObjectToPort):
+        //   tensor : tdesc -> e5rt_tensor_desc_alloc_buffer_object(td,0,1,&buf)
+        //            -> e5rt_io_port_bind_buffer_object(port,buf)
+        //   surf   : sdesc -> e5rt_surface_object_alloc(&so,sd,0)
+        //            -> e5rt_io_port_bind_surface_object(port,so)
+        //   iosurf : e5rt_surface/buffer_object_create_from_iosurface(&o,ios)
+        //   query  : e5rt_io_port_get_supported_buffer_types(port,&cnt,&arr)
+        int bin_b[8] = {0}, bout_b[8] = {0};
+        void *cib[8] = {0}, *cob[8] = {0};
+        {
+            void *e_sbt  = dlsym(esp, "e5rt_io_port_get_supported_buffer_types");
+            void *e_rtd  = dlsym(esp, "e5rt_io_port_retain_tensor_desc");
+            void *e_rsd  = dlsym(esp, "e5rt_io_port_retain_surface_desc");
+            void *e_sa   = dlsym(esp, "e5rt_surface_object_alloc");
+            void *e_bo_ty= dlsym(esp, "e5rt_buffer_object_get_type");
+            void *e_bo_sz= s2[18];
+            void *trait_f = cslide ? (void *)(0x19f352730ULL + cslide) : NULL;
+            void *gsh_f   = cslide ? (void *)(0x19f35312cULL + cslide) : NULL;
+            void *gws_f   = cslide ? (void *)(0x19f3538bcULL + cslide) : NULL;
+            void *ghs_f   = cslide ? (void *)(0x19f3539d4ULL + cslide) : NULL;
+            void *nbu_f   = cslide ? (void *)(0x19f354774ULL + cslide) : NULL;
+            void *nsu_f   = cslide ? (void *)(0x19f3549ccULL + cslide) : NULL;
+            sum_line("e5rt: canon sbt=%p rtd=%p rsd=%p sa=%p bo_ty=%p bo_sz=%p "
+                     "trait=%p gsh=%p gws=%p ghs=%p nbu=%p nsu=%p",
+                     e_sbt, e_rtd, e_rsd, e_sa, e_bo_ty, e_bo_sz,
+                     trait_f, gsh_f, gws_f, ghs_f, nbu_f, nsu_f);
+            void *ports_all[16]; const char *pnam[16]; int np_all = 0;
+            for (int i = 0; i < ih && i < 8; i++) {
+                ports_all[np_all] = inport[i]; pnam[np_all] = "in"; np_all++; }
+            for (int i = 0; i < oh && i < 8; i++) {
+                ports_all[np_all] = outport[i]; pnam[np_all] = "out"; np_all++; }
+            for (int pi = 0; pi < np_all; pi++) {
+                void *pt = ports_all[pi]; if (!pt) continue;
+                if (e_sbt) {
+                    uint64_t cnt = 0; uint32_t *arr = NULL;
+                    typedef int32_t (*sbt_t)(void *, uint64_t *, uint32_t **);
+                    int32_t xrc = ((sbt_t)e_sbt)(pt, &cnt, &arr);
+                    char tb[160]; int to = 0; tb[0] = 0;
+                    if (xrc == 0 && arr)
+                        for (uint64_t q = 0; q < cnt && q < 10 && to < 140; q++)
+                            to += snprintf(tb + to, sizeof(tb) - to, " %u", arr[q]);
+                    sum_line("e5rt: canon %s%d supTypes rc=%#x cnt=%llu:%s",
+                             pnam[pi], pi, xrc, (unsigned long long)cnt, tb);
+                }
+                int tr = -1;
+                if (trait_f) {
+                    typedef int (*trt_t)(void *);
+                    tr = ((trt_t)trait_f)(pt);
+                }
+                sum_line("e5rt: canon %s%d trait=%d", pnam[pi], pi, tr);
+                // ---- tensor path ----
+                void *td = NULL;
+                if (tdf) ((int32_t (*)(void **, void *))tdf)(&td, pt);
+                if ((!td || td == (void *)-1) && e_rtd) {
+                    td = NULL;
+                    typedef int32_t (*rtd_t)(void *, void **);
+                    int32_t xrc = ((rtd_t)e_rtd)(pt, &td);
+                    if (xrc != 0 || !td) {
+                        td = NULL;
+                        typedef int32_t (*rtd2_t)(void **, void *);
+                        ((rtd2_t)e_rtd)(&td, pt);
+                    }
+                }
+                if (td) {
+                    if (gsh_f) {
+                        uint64_t dcnt = 0;
+                        typedef uint64_t *(*gsh_t)(void *, uint64_t *);
+                        uint64_t *dims = ((gsh_t)gsh_f)(td, &dcnt);
+                        char dh[128]; int dho = 0; dh[0] = 0;
+                        if (dims)
+                            for (uint64_t q = 0; q < dcnt && q < 8 && dho < 120; q++)
+                                dho += snprintf(dh + dho, sizeof(dh) - dho,
+                                                "%s%llu", q ? "x" : "",
+                                                (unsigned long long)dims[q]);
+                        sum_line("e5rt: canon %s%d tdesc=%p shape[%llu]=%s",
+                                 pnam[pi], pi, td, (unsigned long long)dcnt, dh);
+                    }
+                    // canonical: alloc_buffer_object(td, u32, u64, &buf)
+                    void *tb = NULL; int32_t arc = -1;
+                    typedef int32_t (*ta_t)(void *, uint32_t, uint64_t, void **);
+                    static const uint32_t aa[] = {0,1,2,3};
+                    static const uint64_t bb[] = {0,1,2};
+                    for (int ai = 0; ai < 4 && !tb; ai++)
+                        for (int bi = 0; bi < 3 && !tb; bi++) {
+                            tb = NULL;
+                            arc = ((ta_t)e_ta_bo)(td, aa[ai], bb[bi], &tb);
+                            if (arc == 0 && tb) {
+                                sum_line("e5rt: canon %s%d ta_bo(td,%u,%llu) OK buf=%p",
+                                         pnam[pi], pi, aa[ai],
+                                         (unsigned long long)bb[bi], tb);
+                                break;
+                            }
+                        }
+                    if (!tb) {
+                        // also try CoreML's exact (td,0,1) then reversed-out forms
+                        tb = NULL;
+                        arc = ((ta_t)e_ta_bo)(td, 0, 1, &tb);
+                        sum_line("e5rt: canon %s%d ta_bo exact rc=%#x buf=%p",
+                                 pnam[pi], pi, arc, tb);
+                    }
+                    if (tb) {
+                        typedef int32_t (*bb_t)(void *, void *);
+                        int32_t brc = ((bb_t)s2[12])(pt, tb);
+                        sum_line("e5rt: canon %s%d bindBuffer rc=%#x",
+                                 pnam[pi], pi, brc);
+                        if (brc == 0) {
+                            if (pnam[pi][0] == 'i') { bin_b[pi] = 1; cib[pi] = tb; }
+                            else { bout_b[pi - ih] = 1; cob[pi - ih] = tb; }
+                            if (e_bo_ty) {
+                                typedef int32_t (*bt_t)(void *, uint32_t *);
+                                uint32_t bt = 0;
+                                ((bt_t)e_bo_ty)(tb, &bt);
+                                sum_line("e5rt: canon %s%d bufType=%u",
+                                         pnam[pi], pi, bt);
+                            }
+                            if (e_bo_sz) {
+                                typedef int32_t (*bs_t)(void *, uint64_t *);
+                                uint64_t bv = 0;
+                                ((bs_t)e_bo_sz)(tb, &bv);
+                                sum_line("e5rt: canon %s%d bufSize=%llu",
+                                         pnam[pi], pi, (unsigned long long)bv);
+                            }
+                        }
+                    } else {
+                        sum_line("e5rt: canon %s%d ta_bo all-fail rc=%#x",
+                                 pnam[pi], pi, arc);
+                    }
+                }
+                // ---- surface path ----
+                void *sd = NULL;
+                if (sdf) ((int32_t (*)(void **, void *))sdf)(&sd, pt);
+                if (!sd && e_rsd) {
+                    sd = NULL;
+                    typedef int32_t (*rsd_t)(void *, void **);
+                    ((rsd_t)e_rsd)(pt, &sd);
+                }
+                if (sd) {
+                    uint64_t w = 0, h = 0, fmt = 0;
+                    if (e_sdw) ((int32_t (*)(void *, uint64_t *))e_sdw)(sd, &w);
+                    if (e_sdh) ((int32_t (*)(void *, uint64_t *))e_sdh)(sd, &h);
+                    if (e_sdfmt) ((int32_t (*)(void *, uint64_t *))e_sdfmt)(sd, &fmt);
+                    sum_line("e5rt: canon %s%d sdesc=%p w=%llu h=%llu fmt=%llu",
+                             pnam[pi], pi, sd, (unsigned long long)w,
+                             (unsigned long long)h, (unsigned long long)fmt);
+                    void *sobj = NULL;
+                    if (e_sa) {
+                        typedef int32_t (*sa_t)(void **, void *, uint32_t);
+                        int32_t src = ((sa_t)e_sa)(&sobj, sd, 0);
+                        sum_line("e5rt: canon %s%d surfAlloc rc=%#x obj=%p",
+                                 pnam[pi], pi, src, sobj);
+                    }
+                    if (sobj && s2[30]) {
+                        typedef int32_t (*sb_t)(void *, void *);
+                        int32_t brc = ((sb_t)s2[30])(pt, sobj);
+                        sum_line("e5rt: canon %s%d bindSurface rc=%#x",
+                                 pnam[pi], pi, brc);
+                        if (brc == 0) {
+                            if (pnam[pi][0] == 'i') { bin_b[pi] = 1; cib[pi] = sobj; }
+                            else { bout_b[pi - ih] = 1; cob[pi - ih] = sobj; }
+                        }
+                    }
+                    // IOSurface-backed variants
+                    if ((e_soi || e_csoi || nsu_f || nbu_f) && w && h) {
+                        uint32_t fmts[3] = { (uint32_t)fmt,
+                            0x42475241 /*BGRA*/, 0x30323459 /*420v*/ };
+                        for (int fi = 0; fi < 3; fi++) {
+                            NSDictionary *pd = @{
+                                (id)kIOSurfaceWidth: @(w ? w : 256),
+                                (id)kIOSurfaceHeight: @(h ? h : 256),
+                                (id)kIOSurfaceBytesPerElement: @4,
+                                (id)kIOSurfacePixelFormat: @(fmts[fi]) };
+                            IOSurfaceRef isr = IOSurfaceCreate(
+                                (__bridge CFDictionaryRef)pd);
+                            if (!isr) continue;
+                            void *o1 = NULL, *o2 = NULL;
+                            if (nsu_f) {
+                                typedef int32_t (*so2_t)(void *, void *);
+                                int32_t arc = ((so2_t)nsu_f)(&o1, isr);
+                                sum_line("e5rt: canon %s%d nsu fi%d rc=%#x o=%p",
+                                         pnam[pi], pi, fi, arc, o1);
+                                if (arc == 0 && o1 && s2[30]) {
+                                    typedef int32_t (*sb_t)(void *, void *);
+                                    int32_t brc = ((sb_t)s2[30])(pt, o1);
+                                    sum_line("e5rt: canon %s%d bindNSurf fi%d rc=%#x",
+                                             pnam[pi], pi, fi, brc);
+                                    if (brc == 0) {
+                                        if (pnam[pi][0]=='i') { bin_b[pi]=1; cib[pi]=o1; }
+                                        else { bout_b[pi-ih]=1; cob[pi-ih]=o1; }
+                                    }
+                                }
+                            }
+                            if (nbu_f) {
+                                typedef int32_t (*bo2_t)(void *, void *);
+                                int32_t arc = ((bo2_t)nbu_f)(&o2, isr);
+                                sum_line("e5rt: canon %s%d nbu fi%d rc=%#x o=%p",
+                                         pnam[pi], pi, fi, arc, o2);
+                                if (arc == 0 && o2 && s2[12]) {
+                                    typedef int32_t (*bb_t)(void *, void *);
+                                    int32_t brc = ((bb_t)s2[12])(pt, o2);
+                                    sum_line("e5rt: canon %s%d bindNBuf fi%d rc=%#x",
+                                             pnam[pi], pi, fi, brc);
+                                    if (brc == 0) {
+                                        if (pnam[pi][0]=='i') { bin_b[pi]=1; cib[pi]=o2; }
+                                        else { bout_b[pi-ih]=1; cob[pi-ih]=o2; }
+                                    }
+                                }
+                            }
+                            CFRelease(isr);
+                        }
+                    }
+                }
+            }
+            // stash canon-bound buffers into the sweep arrays so execute
+            // path sees them (inputs: first ih entries; outputs follow)
+            for (int i = 0; i < ih && i < 8; i++)
+                if (bin_b[i]) { inbuf[i] = cib[i];
+                    sum_line("e5rt: canon inport[%d] BOUND buf=%p", i, cib[i]); }
+            for (int i = 0; i < oh && i < 8; i++)
+                if (bout_b[i]) { outbuf[i] = cob[i];
+                    sum_line("e5rt: canon outport[%d] BOUND buf=%p", i, cob[i]); }
+        }
         // if we got ports: alloc+bind buffers (type x size sweep), stream, execute
         if ((ih || oh) && s2[7] && s2[8] && s2[9] && s2[10] && s2[11]
             && s2[12]) {
@@ -5176,6 +5398,7 @@ have_lib:;
                 0xC0000,0x100000,0x140000,0x180000,0x200000,0x280000,0x300000,
                 0x400000,0x600000,0x800000,0x1000000 };
             for (int i = 0; i < ih && i < 8; i++) {
+                if (bin_b[i]) continue;   // canon path already bound
                 int bound = 0;
                 for (int t = 0; t < 3 && !bound; t++) {
                     int32_t last = -1; int nfail = 0;
@@ -5201,6 +5424,7 @@ have_lib:;
                 if (!bound) sum_line("e5rt: inport[%d] bind FAILED all types", i);
             }
             for (int i = 0; i < oh && i < 8; i++) {
+                if (bout_b[i]) continue;  // canon path already bound
                 int bound = 0;
                 for (int t = 0; t < 3 && !bound; t++) {
                     int32_t last = -1;
