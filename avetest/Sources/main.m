@@ -4331,6 +4331,44 @@ static void anehwx_probe(void)
         }
     }
 
+    // 1c. enumerate ANE-ish classes across loaded frameworks (find hwx loader)
+    {
+        unsigned int ncls = 0;
+        Class *all = objc_copyClassList(&ncls);
+        int shown = 0;
+        for (unsigned i = 0; i < ncls && shown < 60; i++) {
+            const char *cn = class_getName(all[i]);
+            if (!cn) continue;
+            BOOL hit = strstr(cn,"ANE") || strstr(cn,"Espresso")
+                    || strstr(cn,"NeuralEngine") || strstr(cn,"ANEC");
+            if (!hit) continue;
+            shown++;
+            sum_line("anehwx: cls %s", cn);
+        }
+        free(all);
+        // method names only for classes that smell like loaders
+        const char *want[] = {"Espresso","ANEPlan","ANEProgram","ANEClient",
+                              "ANEModel","ANEService","ANEEngine",NULL};
+        all = objc_copyClassList(&ncls);
+        shown = 0;
+        for (unsigned i = 0; i < ncls && shown < 25; i++) {
+            const char *cn = class_getName(all[i]);
+            if (!cn) continue;
+            int w = -1;
+            for (int k = 0; want[k]; k++)
+                if (strstr(cn, want[k])) { w = k; break; }
+            if (w < 0) continue;
+            unsigned int mc = 0; Method *ml = class_copyMethodList(all[i], &mc);
+            if (!mc) { free(ml); continue; }
+            shown++;
+            sum_line("anehwx: -- %s (%u imethods)", cn, mc);
+            for (unsigned j = 0; j < mc && j < 45; j++)
+                sum_line("anehwx:    %s", sel_getName(method_getName(ml[j])));
+            free(ml);
+        }
+        free(all);
+    }
+
     // 2. dump magic/cpu/subtype of every system .hwx + our ane_hwx.bin
     imgdir = @"/System/Library/ImagingNetworks";
     files = [[NSFileManager defaultManager]
@@ -4374,6 +4412,27 @@ static void anehwx_probe(void)
         @try { ph = ((unsigned long long(*)(id,SEL))objc_msgSend)(
                   md, @selector(programHandle)); } @catch (...) {}
         sum_line("anehwx: loadFile ok=%d handle=%#llx err=%s",
+                 ok, ph, nserr_str(err));
+    }
+
+    // 3b. is a compiled model already cached for this hwx?
+    if (md) {
+        @try {
+            BOOL ex = ((BOOL(*)(id,SEL,id))objc_msgSend)(
+                anec, @selector(compiledModelExistsFor:), md);
+            sum_line("anehwx: compiledExists=%d", ex);
+        } @catch (...) {}
+    }
+    // 3c. realtime load path (may handle raw hwx differently)
+    if (md && !ph) {
+        err = nil;
+        ok = ((BOOL(*)(id,SEL,id,id,unsigned,NSError**))objc_msgSend)(
+            anec, @selector(loadRealTimeModel:options:qos:error:),
+            md, @{}, 2, &err);
+        ph = 0;
+        @try { ph = ((unsigned long long(*)(id,SEL))objc_msgSend)(
+                  md, @selector(programHandle)); } @catch (...) {}
+        sum_line("anehwx: loadRT ok=%d handle=%#llx err=%s",
                  ok, ph, nserr_str(err));
     }
 
