@@ -4569,7 +4569,7 @@ static void e5rt_probe(void)
         "e5rt_program_function_release",
         NULL };
     void *sym[16]; int ns = 0;
-    NSString *docdir2 = nil, *tmpp = nil, *bhw = nil;
+    NSString *docdir2 = nil, *tmpp = nil, *bhw = nil, *mc = nil;
     NSData *bdat = nil; NSMutableData *pdat = nil; uint32_t *subp = NULL;
     const char *cands[16]; int nc = 0; void *lib = NULL; int32_t rc = 0;
     uint32_t nfun = 0; void *func = NULL, *execfn = NULL;
@@ -4636,8 +4636,8 @@ static void e5rt_probe(void)
     if (bhw)  { snprintf(cb[nc],512,"%s",bhw.UTF8String);  cands[nc]=cb[nc]; nc++; } // raw hwx
     snprintf(cb[nc],512,"%spersonsemantics-preview.H11.E5.espresso.bundle/H11.bundle/main/segment_0__ane/net.hwx",IB);
     cands[nc]=cb[nc]; nc++;
-    NSString *mc = [[NSBundle mainBundle] pathForResource:
-                    @"XVRC27_254in_1out_addchain" ofType:@"mlmodelc"];
+    mc = [[NSBundle mainBundle] pathForResource:
+          @"XVRC27_254in_1out_addchain" ofType:@"mlmodelc"];
     if (!mc) mc = [[NSBundle mainBundle].resourcePath
         stringByAppendingPathComponent:@"XVRC27_254in_1out_addchain.mlmodelc"];
     snprintf(cb[nc],512,"%s",mc.UTF8String); cands[nc]=cb[nc]; nc++; // mlmodelc dir
