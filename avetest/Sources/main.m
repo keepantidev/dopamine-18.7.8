@@ -5194,8 +5194,18 @@ have_lib:;
                 ports_all[np_all] = inport[i]; pnam[np_all] = "in"; np_all++; }
             for (int i = 0; i < oh && i < 8; i++) {
                 ports_all[np_all] = outport[i]; pnam[np_all] = "out"; np_all++; }
+            struct sigaction nsa_c, osa_c1, osa_c2;
+            memset(&nsa_c, 0, sizeof nsa_c);
+            nsa_c.sa_handler = e5_jmp_handler;
+            sigemptyset(&nsa_c.sa_mask);
+            sigaction(SIGSEGV, &nsa_c, &osa_c1);
+            sigaction(SIGBUS, &nsa_c, &osa_c2);
             for (int pi = 0; pi < np_all; pi++) {
                 void *pt = ports_all[pi]; if (!pt) continue;
+                if (sigsetjmp(g_e5jb, 1) != 0) {
+                    sum_line("e5rt: canon %s%d CRASH caught", pnam[pi], pi);
+                    continue;
+                }
                 if (e_sbt) {
                     uint64_t cnt = 0; uint32_t *arr = NULL;
                     typedef int32_t (*sbt_t)(void *, uint64_t *, uint32_t **);
@@ -5343,7 +5353,7 @@ have_lib:;
                                 int32_t arc = ((so2_t)nsu_f)(&o1, isr);
                                 sum_line("e5rt: canon %s%d nsu fi%d rc=%#x o=%p",
                                          pnam[pi], pi, fi, arc, o1);
-                                if (arc == 0 && o1 && s2[30]) {
+                                if (o1 && s2[30]) {
                                     typedef int32_t (*sb_t)(void *, void *);
                                     int32_t brc = ((sb_t)s2[30])(pt, o1);
                                     sum_line("e5rt: canon %s%d bindNSurf fi%d rc=%#x",
@@ -5359,7 +5369,7 @@ have_lib:;
                                 int32_t arc = ((bo2_t)nbu_f)(&o2, isr);
                                 sum_line("e5rt: canon %s%d nbu fi%d rc=%#x o=%p",
                                          pnam[pi], pi, fi, arc, o2);
-                                if (arc == 0 && o2 && s2[12]) {
+                                if (o2 && s2[12]) {
                                     typedef int32_t (*bb_t)(void *, void *);
                                     int32_t brc = ((bb_t)s2[12])(pt, o2);
                                     sum_line("e5rt: canon %s%d bindNBuf fi%d rc=%#x",
@@ -5383,6 +5393,8 @@ have_lib:;
             for (int i = 0; i < oh && i < 8; i++)
                 if (bout_b[i]) { outbuf[i] = cob[i];
                     sum_line("e5rt: canon outport[%d] BOUND buf=%p", i, cob[i]); }
+            sigaction(SIGSEGV, &osa_c1, NULL);
+            sigaction(SIGBUS, &osa_c2, NULL);
         }
         // if we got ports: alloc+bind buffers (type x size sweep), stream, execute
         if ((ih || oh) && s2[7] && s2[8] && s2[9] && s2[10] && s2[11]
