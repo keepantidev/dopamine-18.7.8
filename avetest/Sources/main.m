@@ -4632,7 +4632,38 @@ static void e5rt_probe(void)
             free(o1);
         }
     }
+    if (!lib) {
+        // copy the .bundle into writable Documents and retry - sandbox
+        // may block cache writes for system paths
+        NSString *srcBundle =
+            @"/System/Library/ImagingNetworks/"
+             "personsemantics-preview.H11.E5.espresso.bundle";
+        NSString *dstBundle =
+            [docdir2 stringByAppendingPathComponent:@"pv.H11.E5.espresso.bundle"];
+        [[NSFileManager defaultManager] removeItemAtPath:dstBundle
+                                               error:nil];
+        NSError *cerr = nil;
+        BOOL copied = [[NSFileManager defaultManager]
+            copyItemAtPath:srcBundle toPath:dstBundle error:&cerr];
+        sum_line("e5rt: copy bundle -> %d err=%s",
+                 copied, cerr ? cerr.localizedDescription.UTF8String : "-");
+        if (copied) {
+            const char *tp = dstBundle.fileSystemRepresentation;
+            lib = NULL; rc = -1;
+            typedef int32_t (*lc_t)(const char *, void *);
+            rc = ((lc_t)sym[0])(tp, &lib);
+            sum_line("e5rt: libCreate(tmpBundle) rc=%#x lib=%p", rc, lib);
+            if (rc == 0 && lib) goto have_lib;
+            // also try the inner H11.bundle dir
+            char tb[600];
+            snprintf(tb, sizeof tb, "%s/H11.bundle", tp);
+            lib = NULL;
+            rc = ((lc_t)sym[0])(tb, &lib);
+            sum_line("e5rt: libCreate(tmpH11.bundle) rc=%#x lib=%p", rc, lib);
+        }
+    }
     if (!lib) goto out;
+have_lib:;
     // num functions
     typedef int32_t (*gn_t)(void *, uint32_t *);
     nfun = 0;
