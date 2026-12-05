@@ -4290,7 +4290,10 @@ static void anehwx_probe(void)
     NSURL *murl = nil; BOOL ok = NO; unsigned long long ph = 0;
     char trav[0x2000]; io_service_t svc = IO_OBJECT_NULL;
     io_connect_t conn = IO_OBJECT_NULL; kern_return_t okr = 0, dkr = 0;
-    uint8_t dout[88]; size_t dosz = 0;
+    uint8_t dout[88]; size_t dosz = 0; uint32_t sys_subtype = 0;
+    NSString *sys_hwx = nil, *sp = nil, *bhwx = nil;
+    FILE *sf = NULL; uint32_t mh[7];
+    NSData *raw = nil; NSMutableData *md0 = nil; uint32_t *subp = NULL;
 
     log_line("[i] anehwx: HWX direct-load probe start\n");
     fw = dlopen("/System/Library/PrivateFrameworks/"
@@ -4308,28 +4311,45 @@ static void anehwx_probe(void)
     } @catch (...) {}
     sum_line("anehwx: aneSubType=%s", sub ? sub.UTF8String : "?");
 
-    // 2. find system .hwx matching subtype (fallback: any .hwx)
+    // 2. read cpusubtype from a system H11 .hwx (weightBufs getAneSubtype)
     imgdir = @"/System/Library/ImagingNetworks";
     files = [[NSFileManager defaultManager]
              contentsOfDirectoryAtPath:imgdir error:nil];
     cands = [NSMutableArray array];
-    for (NSString *f in files)
-        if ([f.pathExtension isEqualToString:@"hwx"])
-            [cands addObject:f];
-    sum_line("anehwx: %lu .hwx files in ImagingNetworks", (unsigned long)cands.count);
-    for (NSString *f in cands)
-        if (sub && [f.uppercaseString containsString:sub]) { hwx = f; break; }
-    if (!hwx && cands.count) hwx = cands[0];
-    if (!hwx) { sum_line("anehwx: no .hwx found"); goto out; }
-    hwxpath = [imgdir stringByAppendingPathComponent:hwx];
-    sum_line("anehwx: using %s", hwxpath.UTF8String);
+    for (NSString *f in files) {
+        if (![f.pathExtension isEqualToString:@"hwx"]) continue;
+        [cands addObject:f];
+        if (!sys_hwx && sub && [f.uppercaseString containsString:sub])
+            sys_hwx = f;
+    }
+    if (!sys_hwx && cands.count) sys_hwx = cands[0];
+    sum_line("anehwx: %lu .hwx, sys=%s", (unsigned long)cands.count,
+             sys_hwx ? sys_hwx.UTF8String : "none");
+    if (sys_hwx) {
+        sp = [imgdir stringByAppendingPathComponent:sys_hwx];
+        sf = fopen(sp.fileSystemRepresentation, "rb");
+        if (sf) {
+            fread(mh, 4, 7, sf); fclose(sf);
+            sys_subtype = mh[2];   // cpusubtype @ offset 8
+            sum_line("anehwx: sys cpusubtype=%#x", sys_subtype);
+        }
+    }
 
-    // 3. copy to tmp/model.hwx then weightBufs in-memory loadModel
+    // 3. load BUNDLED ane_hwx.bin (weightBufs raw ANE Mach-O) via in-memory path
+    bhwx = [[NSBundle mainBundle] pathForResource:@"ane_hwx"
+                                                     ofType:@"bin"];
+    if (!bhwx) { sum_line("anehwx: ane_hwx.bin missing"); goto out; }
     tmp = NSTemporaryDirectory();
     dst = [tmp stringByAppendingPathComponent:@"model.hwx"];
-    if (![[NSFileManager defaultManager] copyItemAtPath:hwxpath
-                                                  toPath:dst error:nil])
-        dst = hwxpath;
+    // copy + patch cpusubtype if we learned the right one
+    raw = [NSData dataWithContentsOfFile:bhwx];
+    md0 = [raw mutableCopy];
+    if (sys_subtype && md0.length > 12) {
+        subp = (uint32_t *)((uint8_t *)md0.mutableBytes + 8);
+        sum_line("anehwx: patch cpusubtype %#x -> %#x", *subp, sys_subtype);
+        *subp = sys_subtype;
+    }
+    [md0 writeToFile:dst atomically:YES];
     anec = ((id(*)(id,SEL))objc_msgSend)(CL, @selector(sharedConnection));
     if (!anec) { sum_line("anehwx: no sharedConnection"); goto out; }
 
