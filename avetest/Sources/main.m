@@ -4541,6 +4541,10 @@ static void e5rt_probe(void)
         "e5rt_program_function_release",
         NULL };
     void *sym[16]; int ns = 0;
+    NSString *docdir2 = nil, *tmpp = nil, *bhw = nil;
+    NSData *bdat = nil; NSMutableData *pdat = nil; uint32_t *subp = NULL;
+    const char *cands[3]; int nc = 0; void *lib = NULL; int32_t rc = 0;
+    uint32_t nfun = 0; void *func = NULL, *execfn = NULL;
     log_line("[i] e5rt: Espresso direct-load probe start\n");
     esp = dlopen("/System/Library/PrivateFrameworks/"
                  "Espresso.framework/Espresso", RTLD_NOW);
@@ -4568,27 +4572,25 @@ static void e5rt_probe(void)
     //  A) bundled ane_hwx.bin patched cpusubtype->0x1 (H11) in tmp
     //  B) raw bundled ane_hwx.bin
     //  C) system .hwx (likely sandbox-denied -> rc tells us)
-    NSString *docdir2 = [NSSearchPathForDirectoriesInDomains(
+    docdir2 = [NSSearchPathForDirectoriesInDomains(
         NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
-    NSString *tmpp = [docdir2 stringByAppendingPathComponent:@"ane_tmp.hwx"];
-    NSString *bhw = [[NSBundle mainBundle]
-                     pathForResource:@"ane_hwx" ofType:@"bin"];
-    NSData *bdat = bhw ? [NSData dataWithContentsOfFile:bhw] : nil;
-    NSMutableData *pdat = bdat ? [bdat mutableCopy] : nil;
+    tmpp = [docdir2 stringByAppendingPathComponent:@"ane_tmp.hwx"];
+    bhw = [[NSBundle mainBundle]
+           pathForResource:@"ane_hwx" ofType:@"bin"];
+    bdat = bhw ? [NSData dataWithContentsOfFile:bhw] : nil;
+    pdat = bdat ? [bdat mutableCopy] : nil;
     if (pdat && pdat.length > 12) {
-        uint32_t *subp = (uint32_t *)((uint8_t *)pdat.mutableBytes + 8);
-        *subp = 0x1;   // H11 cpusubtype/cpu? offset8 = cpusubtype field
+        subp = (uint32_t *)((uint8_t *)pdat.mutableBytes + 8);
+        *subp = 0x1;   // H11 cpusubtype @ mach_header+8
         [pdat writeToFile:tmpp atomically:YES];
         sum_line("e5rt: patched ane_hwx.bin -> %s", tmpp.UTF8String);
     }
-    const char *cands[3]; int nc = 0;
     if (tmpp) cands[nc++] = tmpp.fileSystemRepresentation;
     if (bhw)  cands[nc++] = bhw.fileSystemRepresentation;
     cands[nc++] = "/System/Library/ImagingNetworks/"
                   "personsemantics-preview.H11.espresso.hwx";
-    void *lib = NULL;
     for (int ci = 0; ci < nc; ci++) {
-        lib = NULL; int32_t rc = -1;
+        lib = NULL; rc = -1;
         typedef int32_t (*lc_t)(const char *, void *);
         rc = ((lc_t)sym[0])(cands[ci], &lib);
         sum_line("e5rt: libCreate(%s) rc=%#x lib=%p",
@@ -4596,15 +4598,13 @@ static void e5rt_probe(void)
         if (rc == 0 && lib) break;
     }
     if (!lib) goto out;
-    int32_t rc = 0;
     // num functions
     typedef int32_t (*gn_t)(void *, uint32_t *);
-    uint32_t nfun = 0;
+    nfun = 0;
     rc = ((gn_t)sym[1])(lib, &nfun);
     sum_line("e5rt: numFunctions rc=%#x n=%u", rc, nfun);
     if (!nfun) goto out;
     // retain function 0 (guess: index or name?)
-    void *func = NULL;
     typedef int32_t (*rf_t)(void *, uint32_t, void *);
     rc = ((rf_t)sym[3])(lib, 0, &func);
     sum_line("e5rt: retainFunc(idx0) rc=%#x func=%p", rc, func);
@@ -4616,7 +4616,7 @@ static void e5rt_probe(void)
     }
     // load for execution
     typedef int32_t (*lf_t)(void *, void *, void *);
-    void *execfn = NULL;
+    execfn = NULL;
     rc = ((lf_t)sym[4])(func, NULL, &execfn);
     sum_line("e5rt: loadForExec rc=%#x execfn=%p", rc, execfn);
     if (rc == 0 && execfn)
