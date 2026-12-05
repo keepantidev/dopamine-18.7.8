@@ -4521,6 +4521,82 @@ out:
 #undef sum_line
 }
 
+// ===== E5RT probe: load system .hwx via Espresso C API =====
+// e5rt_program_library_create -> retain_program_function ->
+// program_function_load_for_execution => ANE programHandle (H11 direct path)
+static void e5rt_probe(void)
+{
+#define sum_line(...) do { char _sb[512]; snprintf(_sb, sizeof(_sb), __VA_ARGS__); log_line("%s\n", _sb); } while(0)
+    void *esp = NULL;
+    const char *names[] = {
+        "e5rt_program_library_create",
+        "e5rt_program_library_get_num_functions",
+        "e5rt_program_library_get_function_names",
+        "e5rt_program_library_retain_program_function",
+        "e5rt_program_function_load_for_execution",
+        "e5rt_program_function_get_name",
+        "e5rt_program_function_get_num_extern_inputs",
+        "e5rt_program_function_get_num_extern_outputs",
+        "e5rt_program_library_release",
+        "e5rt_program_function_release",
+        NULL };
+    void *sym[16]; int ns = 0;
+    log_line("[i] e5rt: Espresso direct-load probe start\n");
+    esp = dlopen("/System/Library/PrivateFrameworks/"
+                 "Espresso.framework/Espresso", RTLD_NOW);
+    if (!esp) { sum_line("e5rt: dlopen fail %s", dlerror()); goto out; }
+    for (int i = 0; names[i]; i++) {
+        sym[ns] = dlsym(esp, names[i]);
+        sum_line("e5rt:   %-55s -> %p", names[i], sym[ns]);
+        ns++;
+    }
+    if (!sym[0] || !sym[4]) { sum_line("e5rt: missing core syms"); goto out; }
+
+    // try library_create(path, &lib)  -- most likely 2-arg form
+    const char *hwx =
+        "/System/Library/ImagingNetworks/"
+        "personsemantics-preview.H11.espresso.hwx";
+    void *lib = NULL; int32_t rc = -1;
+    typedef int32_t (*lc_t)(const char *, void *);
+    rc = ((lc_t)sym[0])(hwx, &lib);
+    sum_line("e5rt: libCreate(path,&lib) rc=%#x lib=%p", rc, lib);
+    if (rc != 0 || !lib) {
+        // variant: (path, NULL, &lib)
+        typedef int32_t (*lc3_t)(const char *, void *, void *);
+        lib = NULL;
+        rc = ((lc3_t)sym[0])(hwx, NULL, &lib);
+        sum_line("e5rt: libCreate(path,NULL,&lib) rc=%#x lib=%p",
+                 rc, lib);
+        if (rc != 0 || !lib) goto out;
+    }
+    // num functions
+    typedef int32_t (*gn_t)(void *, uint32_t *);
+    uint32_t nfun = 0;
+    rc = ((gn_t)sym[1])(lib, &nfun);
+    sum_line("e5rt: numFunctions rc=%#x n=%u", rc, nfun);
+    if (!nfun) goto out;
+    // retain function 0 (guess: index or name?)
+    void *func = NULL;
+    typedef int32_t (*rf_t)(void *, uint32_t, void *);
+    rc = ((rf_t)sym[3])(lib, 0, &func);
+    sum_line("e5rt: retainFunc(idx0) rc=%#x func=%p", rc, func);
+    if (rc != 0 || !func) {
+        typedef int32_t (*rfn_t)(void *, const char *, void *);
+        rc = ((rfn_t)sym[3])(lib, "main", &func);
+        sum_line("e5rt: retainFunc(name=main) rc=%#x func=%p", rc, func);
+        if (rc != 0 || !func) goto out;
+    }
+    // load for execution
+    typedef int32_t (*lf_t)(void *, void *, void *);
+    void *execfn = NULL;
+    rc = ((lf_t)sym[4])(func, NULL, &execfn);
+    sum_line("e5rt: loadForExec rc=%#x execfn=%p", rc, execfn);
+    if (rc == 0 && execfn)
+        sum_line("e5rt: *** GOT execfn - ANE program likely loaded ***");
+out:
+#undef sum_line
+}
+
 // ===== CVE-2026-28819: Skywalk/AppleBCM packet_copy OOB write =====
 // Recon + selector sweep on IOSkywalkInterface / AppleBCMWLAN user clients.
 // The real trigger needs a crafted mbuf/pkt; first find what selectors
@@ -8985,6 +9061,7 @@ static void vmprot_probe(void)
         SWEEP_PHASE(ane_recon_probe);   // ANE/AVD user-client type census (open/close only)
         SWEEP_PHASE(ane_safe_probe);    // VALID ANE SendRequest only - in-bounds, no OOB
         SWEEP_PHASE(anehwx_probe);      // system .hwx direct load -> programHandle (no MIL)
+        SWEEP_PHASE(e5rt_probe);        // Espresso e5rt API -> ANE program load
         SWEEP_PHASE(ioprop_leak_probe); // generic getProperty KVA sweep (read-only)
         SWEEP_PHASE(iohid_leak_probe);  // IOHID getProperty KVA leak (read-only, no panic)
         // --- all panic-capable probes removed for safe build ---
