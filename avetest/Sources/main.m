@@ -4957,21 +4957,81 @@ have_lib:;
                 }
             }
         }
-        // --- MLE5 port introspection (exported C++ helpers in Espresso) ---
-        void *sup = dlsym(esp, "_Z26MLE5PortSupportsBufferTypeP12e5rt_io_port25e5rt_buffer_object_type_t");
-        void *tdf = dlsym(esp, "_Z22MLE5TensorDescriptorOfP12e5rt_io_port");
-        void *sdf = dlsym(esp, "_Z23MLE5SurfaceDescriptorOfP12e5rt_io_port");
-        void *bbf = dlsym(esp, "_Z23MLE5BufferObjectBoundToP12e5rt_io_port");
-        if (!sup) sup = dlsym(RTLD_DEFAULT, "_Z26MLE5PortSupportsBufferTypeP12e5rt_io_port25e5rt_buffer_object_type_t");
-        if (!tdf) tdf = dlsym(RTLD_DEFAULT, "_Z22MLE5TensorDescriptorOfP12e5rt_io_port");
-        if (!sdf) sdf = dlsym(RTLD_DEFAULT, "_Z23MLE5SurfaceDescriptorOfP12e5rt_io_port");
-        if (!bbf) bbf = dlsym(RTLD_DEFAULT, "_Z23MLE5BufferObjectBoundToP12e5rt_io_port");
-        sum_line("e5rt: MLE5 sup=%p tdesc=%p sdesc=%p bbnd=%p", sup, tdf, sdf, bbf);
+        // --- MLE5 port introspection via CoreML LOCAL syms ---
+        // MLE5* live in CoreML.framework as LOCAL symbols (not exported ->
+        // dlsym always NULL). Call by computed address: unslid addr + slide.
+        // Unslid addrs from dyld cache; device bytes verified identical.
+        uintptr_t cbase = 0;
+        for (uint32_t ii = 0; ii < _dyld_image_count(); ii++) {
+            const char *in = _dyld_get_image_name(ii);
+            if (in && strstr(in, "CoreML.framework/CoreML")) {
+                cbase = (uintptr_t)_dyld_get_image_header(ii); break;
+            }
+        }
+        int64_t cslide = cbase ? (int64_t)(cbase - 0x19ef39000ULL) : 0;
+        void *sup = cslide ? (void *)(0x19f356484ULL + cslide) : NULL;
+        void *tdf = cslide ? (void *)(0x19f352ffcULL + cslide) : NULL;
+        void *sdf = cslide ? (void *)(0x19f35489cULL + cslide) : NULL;
+        void *bbf = cslide ? (void *)(0x19f356344ULL + cslide) : NULL;
+        void *dtf = cslide ? (void *)(0x19f356214ULL + cslide) : NULL;
+        sum_line("e5rt: CoreML base=%#lx slide=%#lx sup=%p tdf=%p sdf=%p bbf=%p dtf=%p",
+                 (unsigned long)cbase, (long)cslide, sup, tdf, sdf, bbf, dtf);
+        if (tdf) {
+            uint32_t probe = *(volatile uint32_t *)tdf;
+            sum_line("e5rt: tdf.head=%#x (want d503237f)", probe);
+        }
+        // e5rt extras not yet dlsym'd
+        void *e_is_surf = dlsym(esp, "e5rt_io_port_is_surface");
+        void *e_ta_bo  = dlsym(esp, "e5rt_tensor_desc_alloc_buffer_object");
+        void *e_elmsg  = dlsym(esp, "e5rt_get_last_error_message");
+        void *e_tnume  = dlsym(esp, "e5rt_tensor_desc_get_num_elements");
+        void *e_trank  = dlsym(esp, "e5rt_tensor_desc_get_rank");
+        void *e_soi    = dlsym(esp, "e5rt_surface_object_create_from_iosurface");
+        void *e_csoi   = dlsym(esp, "e5rt_create_surface_object_from_iosurface");
+        void *e_sdcr   = dlsym(esp, "e5rt_surface_desc_create");
+        void *e_sdw    = dlsym(esp, "e5rt_surface_desc_get_width");
+        void *e_sdh    = dlsym(esp, "e5rt_surface_desc_get_height");
+        void *e_sdfmt  = dlsym(esp, "e5rt_surface_desc_get_format");
+        void *e_pon    = dlsym(esp, "e5rt_io_port_get_name");
+        sum_line("e5rt: x is_surf=%p ta_bo=%p elmsg=%p tnume=%p trank=%p soi=%p csoi=%p sdcr=%p sdw=%p sdh=%p sdfmt=%p pon=%p",
+                 e_is_surf, e_ta_bo, e_elmsg, e_tnume, e_trank, e_soi, e_csoi,
+                 e_sdcr, e_sdw, e_sdh, e_sdfmt, e_pon);
+        // error-string probe helper (TLS getter; try char* and std::string*)
+        #define E5_LASTERR() ({ \
+            const char *es_ = "?"; \
+            if (e_elmsg) { \
+                const char *(*f_)(void) = (const char *(*)(void))e_elmsg; \
+                uintptr_t r_ = (uintptr_t)f_(); \
+                if (r_ > 0x10000 && r_ < 0x8000000000ULL) { \
+                    volatile char c0_ = *(volatile char *)r_; \
+                    if (c0_ >= 0x20 && c0_ < 0x7f) es_ = (const char *)r_; \
+                    else { \
+                        uintptr_t q_ = *(volatile uintptr_t *)r_; \
+                        if (q_ > 0x10000 && q_ < 0x8000000000ULL) { \
+                            volatile char c1_ = *(volatile char *)q_; \
+                            if (c1_ >= 0x20 && c1_ < 0x7f) es_ = (const char *)q_; \
+                        } \
+                    } \
+                } \
+            } es_; })
         {
             void *pp[3] = { inport[0], outport[0], outport[1] };
             const char *pnm[3] = { "in0", "out0", "out1" };
             for (int k = 0; k < 3; k++) {
                 void *pt = pp[k]; if (!pt) continue;
+                if (e_pon) {
+                    typedef int32_t (*nm_t)(void *, const char **);
+                    const char *pn_ = NULL;
+                    int32_t nrc = ((nm_t)e_pon)(pt, &pn_);
+                    sum_line("e5rt: %s portname rc=%#x name=%s", pnm[k], nrc,
+                             pn_ ? pn_ : "-");
+                }
+                if (e_is_surf) {
+                    int ib = -1;
+                    typedef int32_t (*is_t)(void *, int *);
+                    int32_t irc = ((is_t)e_is_surf)(pt, &ib);
+                    sum_line("e5rt: %s is_surface rc=%#x val=%d", pnm[k], irc, ib);
+                }
                 if (sup) {
                     typedef int (*sb_t)(void *, int);
                     char sb[80]; int so = 0;
@@ -4982,51 +5042,123 @@ have_lib:;
                     sum_line("e5rt: %s supports%s", pnm[k], sb);
                 }
                 if (tdf) {
-                    typedef void *(*td_t)(void *);
-                    void *d = ((td_t)tdf)(pt);
-                    sum_line("e5rt: %s tdesc=%p", pnm[k], d);
-                    if (d) {
-                        char hx[420]; int ho = 0;
+                    void *d = NULL;
+                    typedef int32_t (*td_t)(void **, void *);
+                    int32_t trc = ((td_t)tdf)(&d, pt);
+                    sum_line("e5rt: %s tdesc rc=%#x td=%p err=%s",
+                             pnm[k], trc, d, E5_LASTERR());
+                    if (trc == 0 && d) {
+                        char hx[200]; int ho = 0;
                         uint8_t *bp = (uint8_t *)d;
-                        for (int j = 0; j < 0x60 && ho < 400; j++)
+                        for (int j = 0; j < 0x50 && ho < 190; j++)
                             ho += snprintf(hx + ho, sizeof(hx) - ho, "%02x", bp[j]);
                         sum_line("e5rt: %s tdesc.raw=%s", pnm[k], hx);
                         if (s2[22]) {
                             typedef int32_t (*tsz_t)(void *, uint64_t *);
                             uint64_t tv = 0;
-                            int32_t trc = ((tsz_t)s2[22])(d, &tv);
-                            sum_line("e5rt: %s tdesc.get_size rc=%#x v=%llu",
-                                     pnm[k], trc, (unsigned long long)tv);
+                            int32_t xrc = ((tsz_t)s2[22])(d, &tv);
+                            sum_line("e5rt: %s tdesc.get_size rc=%#x v=%llu err=%s",
+                                     pnm[k], xrc, (unsigned long long)tv, E5_LASTERR());
                         }
-                        if (s2[23]) {
-                            typedef int32_t (*tsh_t)(void *, uint64_t *, uint32_t *);
-                            uint64_t dims[8] = {0}; uint32_t nd = 0;
-                            int32_t trc = ((tsh_t)s2[23])(d, dims, &nd);
-                            sum_line("e5rt: %s tdesc.get_shape rc=%#x nd=%u d=%llu,%llu,%llu,%llu",
-                                     pnm[k], trc, nd,
-                                     (unsigned long long)dims[0],
-                                     (unsigned long long)dims[1],
-                                     (unsigned long long)dims[2],
-                                     (unsigned long long)dims[3]);
+                        if (e_tnume) {
+                            uint64_t ne = 0;
+                            typedef int32_t (*tn_t)(void *, uint64_t *);
+                            int32_t xrc = ((tn_t)e_tnume)(d, &ne);
+                            sum_line("e5rt: %s tdesc.numel rc=%#x v=%llu",
+                                     pnm[k], xrc, (unsigned long long)ne);
+                        }
+                        if (e_trank) {
+                            uint64_t rk = 0;
+                            typedef int32_t (*tr_t)(void *, uint64_t *);
+                            int32_t xrc = ((tr_t)e_trank)(d, &rk);
+                            sum_line("e5rt: %s tdesc.rank rc=%#x v=%llu",
+                                     pnm[k], xrc, (unsigned long long)rk);
+                        }
+                        if (dtf) {
+                            void *dt = NULL;
+                            typedef int32_t (*dt_t)(void **, void *);
+                            int32_t xrc = ((dt_t)dtf)(&dt, d);
+                            sum_line("e5rt: %s tdesc.dtype rc=%#x dt=%p",
+                                     pnm[k], xrc, dt);
+                            if (dt) {
+                                char hx2[160]; int ho2 = 0;
+                                uint8_t *bp2 = (uint8_t *)dt;
+                                for (int j = 0; j < 0x40 && ho2 < 150; j++)
+                                    ho2 += snprintf(hx2 + ho2, sizeof(hx2) - ho2, "%02x", bp2[j]);
+                                sum_line("e5rt: %s dtype.raw=%s", pnm[k], hx2);
+                            }
+                        }
+                        // tensor_desc_alloc_buffer_object: 4-arg, try permutations
+                        if (e_ta_bo) {
+                            struct sigaction nsa2, osa3, osa4;
+                            memset(&nsa2, 0, sizeof nsa2);
+                            nsa2.sa_handler = e5_jmp_handler;
+                            sigemptyset(&nsa2.sa_mask);
+                            sigaction(SIGSEGV, &nsa2, &osa3);
+                            sigaction(SIGBUS, &nsa2, &osa4);
+                            void *tb2 = NULL;
+                            if (sigsetjmp(g_e5jb, 1) == 0) {
+                            typedef int32_t (*ta4_t)(void *, void *, uint64_t, void *);
+                            int32_t arc = ((ta4_t)e_ta_bo)(&tb2, d, 0, NULL);
+                            sum_line("e5rt: %s ta_bo(&b,d,0,NULL) rc=%#x b=%p err=%s",
+                                     pnm[k], arc, tb2, E5_LASTERR());
+                            if (arc != 0 || !tb2) {
+                                tb2 = NULL;
+                                arc = ((ta4_t)e_ta_bo)(d, &tb2, 0, NULL);
+                                sum_line("e5rt: %s ta_bo(d,&b,0,NULL) rc=%#x b=%p",
+                                         pnm[k], arc, tb2);
+                            }
+                            if (arc == 0 && tb2) {
+                                int32_t brc = ((int32_t (*)(void *, void *))s2[12])(pt, tb2);
+                                sum_line("e5rt: %s ta_bo bind rc=%#x", pnm[k], brc);
+                            }
+                            } else {
+                                sum_line("e5rt: %s ta_bo CRASH caught", pnm[k]);
+                            }
+                            sigaction(SIGSEGV, &osa3, NULL);
+                            sigaction(SIGBUS, &osa4, NULL);
                         }
                     }
                 }
                 if (sdf) {
-                    typedef void *(*sd_t)(void *);
-                    void *d = ((sd_t)sdf)(pt);
-                    sum_line("e5rt: %s sdesc=%p", pnm[k], d);
-                    if (d) {
+                    void *d = NULL;
+                    typedef int32_t (*sd_t)(void **, void *);
+                    int32_t src = ((sd_t)sdf)(&d, pt);
+                    sum_line("e5rt: %s sdesc rc=%#x sd=%p", pnm[k], src, d);
+                    if (src == 0 && d) {
                         char hx[200]; int ho = 0;
                         uint8_t *bp = (uint8_t *)d;
-                        for (int j = 0; j < 0x40 && ho < 190; j++)
+                        for (int j = 0; j < 0x50 && ho < 190; j++)
                             ho += snprintf(hx + ho, sizeof(hx) - ho, "%02x", bp[j]);
                         sum_line("e5rt: %s sdesc.raw=%s", pnm[k], hx);
+                        if (e_sdw) {
+                            uint64_t w = 0;
+                            typedef int32_t (*sw_t)(void *, uint64_t *);
+                            int32_t xrc = ((sw_t)e_sdw)(d, &w);
+                            sum_line("e5rt: %s sdesc.w rc=%#x v=%llu", pnm[k], xrc,
+                                     (unsigned long long)w);
+                        }
+                        if (e_sdh) {
+                            uint64_t h = 0;
+                            typedef int32_t (*sh_t)(void *, uint64_t *);
+                            int32_t xrc = ((sh_t)e_sdh)(d, &h);
+                            sum_line("e5rt: %s sdesc.h rc=%#x v=%llu", pnm[k], xrc,
+                                     (unsigned long long)h);
+                        }
+                        if (e_sdfmt) {
+                            uint64_t f = 0;
+                            typedef int32_t (*sf_t)(void *, uint64_t *);
+                            int32_t xrc = ((sf_t)e_sdfmt)(d, &f);
+                            sum_line("e5rt: %s sdesc.fmt rc=%#x v=%llu", pnm[k], xrc,
+                                     (unsigned long long)f);
+                        }
                     }
                 }
                 if (bbf) {
-                    typedef void *(*bb_t)(void *);
-                    void *b = ((bb_t)bbf)(pt);
-                    sum_line("e5rt: %s boundBuf=%p", pnm[k], b);
+                    void *b = NULL;
+                    typedef int32_t (*bb_t)(void **, void *);
+                    int32_t brc = ((bb_t)bbf)(&b, pt);
+                    sum_line("e5rt: %s boundBuf rc=%#x b=%p", pnm[k], brc, b);
                 }
             }
         }
@@ -5060,8 +5192,8 @@ have_lib:;
                                      i, t, (unsigned long long)szs[s], inbuf[i]); }
                         else { last = rc;
                             if (s == 0 || szs[s] == 0x100000)
-                                sum_line("e5rt: inport[%d] t%d bind sz=%#llx rc=%#x",
-                                         i, t, (unsigned long long)szs[s], rc); }
+                                sum_line("e5rt: inport[%d] t%d bind sz=%#llx rc=%#x err=%s",
+                                         i, t, (unsigned long long)szs[s], rc, E5_LASTERR()); }
                     }
                     if (!bound)
                         sum_line("e5rt: inport[%d] type=%d all-fail lastrc=%#x", i, t, last);
@@ -5082,8 +5214,8 @@ have_lib:;
                                      i, t, (unsigned long long)szs[s], outbuf[i]); }
                         else { last = rc;
                             if (s == 0 || szs[s] == 0x100000)
-                                sum_line("e5rt: outport[%d] t%d bind sz=%#llx rc=%#x",
-                                         i, t, (unsigned long long)szs[s], rc); }
+                                sum_line("e5rt: outport[%d] t%d bind sz=%#llx rc=%#x err=%s",
+                                         i, t, (unsigned long long)szs[s], rc, E5_LASTERR()); }
                     }
                     if (!bound)
                         sum_line("e5rt: outport[%d] type=%d all-fail lastrc=%#x", i, t, last);
@@ -5096,7 +5228,7 @@ have_lib:;
                 void *salloc = dlsym(esp, "e5rt_surface_object_alloc");
                 void *sbind = s2[30];   // io_port_bind_surface_object
                 sum_line("e5rt: salloc=%p sbind=%p", salloc, sbind);
-                if (salloc && sbind && inport[0]) {
+                if ((salloc || e_soi || e_csoi) && sbind && inport[0]) {
                     // build a few IOSurface candidates
                     IOSurfaceRef surfs[3] = {0};
                     NSDictionary *p64 = @{
@@ -5131,7 +5263,36 @@ have_lib:;
                     sigaction(SIGSEGV, &nsa, &osa1);
                     sigaction(SIGBUS, &nsa, &osa2);
                     if (sigsetjmp(g_e5jb, 1) == 0) {
+                    // e5rt_*_surface_object_create_from_iosurface variants
+                    typedef int32_t (*so2_t)(void *, void *);
                     for (int s = 0; s < 3; s++) {
+                        if (!surfs[s]) continue;
+                        for (int vi = 0; vi < 2; vi++) {
+                            void *sf = vi == 0 ? e_soi : e_csoi;
+                            if (!sf) continue;
+                            for (int rev = 0; rev < 2; rev++) {
+                                void *ob = NULL;
+                                int32_t arc;
+                                if (!rev) arc = ((so2_t)sf)(&ob, surfs[s]);
+                                else      arc = ((so2_t)sf)(surfs[s], &ob);
+                                sum_line("e5rt: %s surf%d rev%d rc=%#x obj=%p",
+                                         vi ? "csoi" : "soi", s, rev, arc, ob);
+                                if (arc == 0 && ob) {
+                                    for (int p = 0; p < 3; p++) {
+                                        if (!ports3[p]) continue;
+                                        int32_t brc =
+                                            ((int32_t (*)(void *, void *))sbind)
+                                            (ports3[p], ob);
+                                        sum_line("e5rt: sbind %s surf%d obj%p->%s rc=%#x",
+                                                 vi ? "csoi" : "soi", s, ob, pn3[p], brc);
+                                        if (brc == 0)
+                                            sum_line("e5rt: *** SURFACE BIND OK %s", pn3[p]);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (salloc) for (int s = 0; s < 3; s++) {
                         if (!surfs[s]) continue;
                         for (uint32_t fmt = 0; fmt < 4; fmt++) {
                             void *ob = NULL;
