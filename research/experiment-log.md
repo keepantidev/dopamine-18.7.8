@@ -4513,3 +4513,15 @@ EXPLOIT PLAN (two bugs combine):
 WHEN PHONE RETURNS - run avetest IPA, collect:
   anereq: p7/p7b lines (which field->panic), ane: sysv leak hits,
   IOSurfaceGetID range. Then iterate grooming.
+
+=== DEVICE TEST (safe build 4f0a52d): ran clean, NO panic ===
+svc census: H11ANEIn OPEN type=1, AppleH11ANEInterface present.
+anerecon: OPEN H11ANE type=1 conn=0x6337.
+anesafe: FAILED at model load -> programHandle=0.
+ROOT CAUSE: wrong API - used modelAtURL:key: + loadModel:options:qos.
+PoC uses modelAtURLWithSourceURL:sourceURL:key:cacheURLIdentifier: +
+compileModel: THEN doLoadModel:. Fixed in 6e75ff1 (both anesafe+anereq).
+Model = Resources/model/ MIL dir (254-input CVE model), key
+"XVRC27/mach_msg_min/model.anehash".
+NOTE: raw ANEReqArgs sends only 2 inputs but model expects 254 -> kr may
+be error (still in-bounds, no panic). Confirmed safe build cannot panic.
