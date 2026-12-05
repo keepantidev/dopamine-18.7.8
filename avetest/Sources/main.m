@@ -4602,8 +4602,8 @@ static void e5rt_probe(void)
     best = cb[0];   // .bundle directory - most likely libCreate input
     for (int ci = 0; ci < nc; ci++) {
         lib = NULL; rc = -1;
-        typedef int32_t (*lc_t)(const char *, void *);
-        rc = ((lc_t)sym[0])(cands[ci], &lib);
+        typedef int32_t (*lc_t)(void *, const char *);
+        rc = ((lc_t)sym[0])(&lib, cands[ci]);
         sum_line("e5rt: libCreate2(%s) rc=%#x lib=%p",
                  cands[ci], rc, lib);
         if (rc == 0 && lib) break;
@@ -4612,23 +4612,18 @@ static void e5rt_probe(void)
         // try 3-arg permutations on best path
         typedef int32_t (*l3_t)(void *, void *, void *);
         lib = NULL;
-        rc = ((l3_t)sym[0])(best, NULL, &lib);
-        sum_line("e5rt: libCreate3(path,NULL,&lib) rc=%#x lib=%p", rc, lib);
+        rc = ((l3_t)sym[0])(&lib, best, NULL);
+        sum_line("e5rt: libCreate3(&lib,path,NULL) rc=%#x lib=%p", rc, lib);
         if (rc || !lib) {
             lib = NULL;
-            rc = ((l3_t)sym[0])(NULL, best, &lib);
-            sum_line("e5rt: libCreate3(NULL,path,&lib) rc=%#x lib=%p", rc, lib);
-        }
-        if (rc || !lib) {
-            lib = NULL;
-            rc = ((l3_t)sym[0])(best, &lib, NULL);
-            sum_line("e5rt: libCreate3(path,&lib,NULL) rc=%#x lib=%p", rc, lib);
+            rc = ((l3_t)sym[0])(NULL, &lib, best);
+            sum_line("e5rt: libCreate3(NULL,&lib,path) rc=%#x lib=%p", rc, lib);
         }
         if (rc || !lib) {
             lib = NULL;
             o1 = malloc(0x100); memset(o1, 0, 0x100);
-            rc = ((l3_t)sym[0])(best, o1, &lib);
-            sum_line("e5rt: libCreate3(path,opts0,&lib) rc=%#x lib=%p", rc, lib);
+            rc = ((l3_t)sym[0])(&lib, best, o1);
+            sum_line("e5rt: libCreate3(&lib,path,opts) rc=%#x lib=%p", rc, lib);
             free(o1);
         }
     }
@@ -4650,15 +4645,15 @@ static void e5rt_probe(void)
         if (copied) {
             const char *tp = dstBundle.fileSystemRepresentation;
             lib = NULL; rc = -1;
-            typedef int32_t (*lc_t)(const char *, void *);
-            rc = ((lc_t)sym[0])(tp, &lib);
+            typedef int32_t (*lc_t)(void *, const char *);
+            rc = ((lc_t)sym[0])(&lib, tp);
             sum_line("e5rt: libCreate(tmpBundle) rc=%#x lib=%p", rc, lib);
             if (rc == 0 && lib) goto have_lib;
             // also try the inner H11.bundle dir
             char tb[600];
             snprintf(tb, sizeof tb, "%s/H11.bundle", tp);
             lib = NULL;
-            rc = ((lc_t)sym[0])(tb, &lib);
+            rc = ((lc_t)sym[0])(&lib, tb);
             sum_line("e5rt: libCreate(tmpH11.bundle) rc=%#x lib=%p", rc, lib);
         }
     }
