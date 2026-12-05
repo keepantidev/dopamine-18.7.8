@@ -4703,6 +4703,32 @@ static void e5rt_probe(void)
     }
     if (!lib) goto out;
 have_lib:;
+    // dump E5 bundle contents - metadata may hold tensor shapes/sizes
+    {
+        NSString *bd = @"/System/Library/ImagingNetworks/"
+                        "personsemantics-preview.H11.E5.espresso.bundle";
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSDirectoryEnumerator *en = [fm enumeratorAtPath:bd];
+        NSString *f; int cnt = 0;
+        NSString *dd = [docdir2 stringByAppendingPathComponent:@"e5dump"];
+        [fm createDirectoryAtPath:dd withIntermediateDirectories:YES
+                       attributes:nil error:nil];
+        while ((f = [en nextObject]) && cnt < 300) {
+            NSString *fp = [bd stringByAppendingPathComponent:f];
+            NSDictionary *fa = [fm attributesOfItemAtPath:fp error:nil];
+            unsigned long long fsz = [fa fileSize];
+            sum_line("e5rt: bundle %s size=%llu", f.UTF8String, fsz);
+            if (fsz && fsz < 1048576 && cnt < 60) {
+                NSString *dst = [dd stringByAppendingPathComponent:
+                    [f stringByReplacingOccurrencesOfString:@"/"
+                                            withString:@"_"]];
+                if ([fm copyItemAtPath:fp toPath:dst error:nil])
+                    sum_line("e5rt:   copied -> %s",
+                             dst.lastPathComponent.UTF8String);
+            }
+            cnt++;
+        }
+    }
     // num functions (uint64_t out per ANEForge e5rt_api.h)
     uint64_t nfun64 = 0;
     typedef int32_t (*gn_t)(void *, uint64_t *);
@@ -4775,6 +4801,18 @@ have_lib:;
             "e5rt_program_function_get_extern_output_port_names",
             "e5rt_buffer_object_create_with_iosurface",
             "e5rt_buffer_object_create",
+            "e5rt_surface_desc_create",
+            "e5rt_surface_desc_get_width",
+            "e5rt_surface_desc_get_height",
+            "e5rt_surface_desc_get_pixel_format",
+            "e5rt_io_port_get_surface_desc",
+            "e5rt_io_port_copy_tensor_desc",
+            "e5rt_program_function_get_extern_input",
+            "e5rt_program_function_get_extern_output",
+            "e5rt_execution_stream_operation_retain_port",
+            "e5rt_tensor_desc_create",
+            "e5rt_tensor_desc_get_data_type",
+            "e5rt_tensor_desc_get_num_dimensions",
             NULL };
         for (int i = 0; xs[i]; i++) {
             void *x = dlsym(esp, xs[i]);
@@ -4856,6 +4894,20 @@ have_lib:;
             }
         }
         sum_line("e5rt: ports found in=%d out=%d", ih, oh);
+        // hex-dump object headers - vtable ptrs enable offline analysis
+        {
+            void *dobjs[5] = { inport[0], outport[0], outport[1], func, op };
+            const char *dnm[5] = { "inport", "outport0", "outport1",
+                                   "func", "op" };
+            for (int k = 0; k < 5; k++) {
+                if (!dobjs[k]) continue;
+                char hx[400]; int ho = 0;
+                uint8_t *bp = (uint8_t *)dobjs[k];
+                for (int j = 0; j < 0x60 && ho < 390; j++)
+                    ho += snprintf(hx + ho, sizeof(hx) - ho, "%02x", bp[j]);
+                sum_line("e5rt: objdump %s @%p = %s", dnm[k], dobjs[k], hx);
+            }
+        }
         // probe size/name getters on the retained ports
         if (ih) {
             void *pp[3] = { inport[0], outport[0], outport[1] };
@@ -5006,6 +5058,85 @@ have_lib:;
                         sum_line("e5rt: outport[%d] type=%d all-fail lastrc=%#x", i, t, last);
                 }
                 if (!bound) sum_line("e5rt: outport[%d] bind FAILED all types", i);
+            }
+            // surface-object path: espresso image ports likely want
+            // e5rt_surface_object (IOSurface-backed) not buffer_object
+            {
+                void *salloc = dlsym(esp, "e5rt_surface_object_alloc");
+                void *sbind = s2[30];   // io_port_bind_surface_object
+                sum_line("e5rt: salloc=%p sbind=%p", salloc, sbind);
+                if (salloc && sbind && inport[0]) {
+                    // build a few IOSurface candidates
+                    IOSurfaceRef surfs[3] = {0};
+                    NSDictionary *p64 = @{
+                        (id)kIOSurfaceWidth: @64, (id)kIOSurfaceHeight: @64,
+                        (id)kIOSurfaceBytesPerElement: @4,
+                        (id)kIOSurfacePixelFormat: @0x42475241 };
+                    NSDictionary *p256 = @{
+                        (id)kIOSurfaceWidth: @256, (id)kIOSurfaceHeight: @256,
+                        (id)kIOSurfaceBytesPerElement: @4,
+                        (id)kIOSurfacePixelFormat: @0x42475241 };
+                    NSDictionary *p420 = @{
+                        (id)kIOSurfaceWidth: @256, (id)kIOSurfaceHeight: @256,
+                        (id)kIOSurfaceBytesPerElement: @1,
+                        (id)kIOSurfacePixelFormat: @0x30323459 }; // '420v'
+                    surfs[0] = IOSurfaceCreate((__bridge CFDictionaryRef)p64);
+                    surfs[1] = IOSurfaceCreate((__bridge CFDictionaryRef)p256);
+                    surfs[2] = IOSurfaceCreate((__bridge CFDictionaryRef)p420);
+                    sum_line("e5rt: IOSurfaces %p %p %p",
+                             surfs[0], surfs[1], surfs[2]);
+                    // alloc arg order unknown: try (surf,NULL,0) (NULL,surf,0)
+                    // (surf,surf,0) (port,surf,0) - log rc + result
+                    typedef int32_t (*sa3_t)(void *, void *, uint32_t);
+                    typedef int32_t (*sa4_t)(void *, void *, uint32_t, void **);
+                    void *ports3[3] = { inport[0], outport[0], outport[1] };
+                    const char *pn3[3] = { "in0", "out0", "out1" };
+                    for (int s = 0; s < 3; s++) {
+                        if (!surfs[s]) continue;
+                        void *objs[8]; int no = 0;
+                        // variant A: 3-arg, ret=object?
+                        objs[no++] = (void *)(uintptr_t)
+                            ((sa3_t)salloc)(surfs[s], NULL, 0);
+                        objs[no++] = (void *)(uintptr_t)
+                            ((sa3_t)salloc)(NULL, surfs[s], 0);
+                        objs[no++] = (void *)(uintptr_t)
+                            ((sa3_t)salloc)(surfs[s], surfs[s], 0);
+                        // variant B: 4-arg out-first
+                        void *o4 = NULL;
+                        int32_t r4 = ((sa4_t)salloc)(&o4, surfs[s], 0, NULL);
+                        sum_line("e5rt: salloc4 surf%d rc=%#x obj=%p", s, r4, o4);
+                        if (o4) objs[no++] = o4;
+                        for (int k = 0; k < no; k++) {
+                            void *ob = objs[k];
+                            if (!ob || (uintptr_t)ob < 0x10000) continue;
+                            // try binding this object to each port
+                            for (int p = 0; p < 3; p++) {
+                                if (!ports3[p]) continue;
+                                int32_t brc = ((int32_t (*)(void *, void *))sbind)
+                                              (ports3[p], ob);
+                                sum_line("e5rt: sbind surf%d obj%d(%p)->%s rc=%#x",
+                                         s, k, ob, pn3[p], brc);
+                                if (brc == 0)
+                                    sum_line("e5rt: *** SURFACE BIND OK %s", pn3[p]);
+                            }
+                        }
+                    }
+                }
+            }
+            // inout-port variant: espresso may expose ports as inout
+            if (s2[17] && inport[0]) {
+                typedef int32_t (*rp_t)(void *, const char *, void **);
+                void *ip = NULL;
+                rc = ((rp_t)s2[17])(op, "image__Placeholder__0", &ip);
+                sum_line("e5rt: retain_inout image rc=%#x port=%p", rc, ip);
+                if (rc == 0 && ip) {
+                    void *tb = NULL;
+                    rc = ((ba_t)s2[10])(&tb, 0x100000, 0);
+                    if (rc == 0 && tb) {
+                        rc = ((bb_t)s2[12])(ip, tb);
+                        sum_line("e5rt: inout bind rc=%#x", rc);
+                    }
+                }
             }
             rc = ((int32_t (*)(void *, void *))s2[7])(&stream, NULL);  // try (out,x)
             sum_line("e5rt: streamCreate(1arg) rc=%#x stream=%p", rc, stream);
