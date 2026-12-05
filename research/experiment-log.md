@@ -4534,3 +4534,23 @@ across emu_parse_idx/emu_submit_idx/emu_arbwrite on real 18.7.8 code.
 STATIC LIMIT FINAL: __DATA_CONST has ZERO resolved kernel ptrs (kext
 extracted w/o fixups) + all calls are PAC blraa -> call-graph &
 field->reqctx+0x18 mapping NOT resolvable offline. Device-only.
+
+=== BREAKTHROUGH: full JB framework ALREADY in Dopamine-3.0.10 repo ===
+Dopamine 3.0 supports iOS 18.0-18.7.1 arm64/A12. For EXACTLY 18.7.8/A12:
+- OurSword/ = kernel exploit slot, Info.plist claims {18.7.8-18.7.8, A12}
+  priority 700, DPExploitType=Kernel. Publishes gPrimitives.kreadbuf/
+  kwritebuf + gSystemInfo.kernelConstant.slide (standard contract).
+- momentarius/ = PPL bypass A12, RUNTIME patchfinds GFX (uuid marker +
+  SCTLR_EL1 scan) -> zero hardcoded offsets -> likely works on 18.7.8.
+- kfd/, bootstrap/, whole pipeline present.
+BUT: OurSword's technique = physical-OOB via pwritev/preadv race vs
+mach_vm_map(OVERWRITE) on PurpleGfxMem IOSurface. E33 finding: on 18.7.8
+every caught remap -> pwritev EINVAL, file never gets OOB page ->
+physical-OOB half CANNOT produce kernel read -> run_physical_oob_search
+fails -> exploit_init returns -1. OurSword is DEAD on 18.7.8.
+=> The 18.7.8/A12 kernel-exploit slot is EMPTY. Our ANE bug fills it.
+PATH: ANE custom-bug (controlled ptr-write of kernel-VA-of-our-IOSurface
+into victim) -> fake IOSurface/inpcb -> kread64/kwrite64 -> publish
+gPrimitives.* inside OurSword slot -> momentarius PPL -> Dopamine JB.
+This is ~90% assembled; only missing = working kernel primitive on
+18.7.8 = our ANE bug (device-grooming bound).
