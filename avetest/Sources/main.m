@@ -4587,22 +4587,19 @@ static void e5rt_probe(void)
         sum_line("e5rt: patched ane_hwx.bin -> %s", tmpp.UTF8String);
     }
     const char *IB = "/System/Library/ImagingNetworks/";
-    // E5 bundle forms for personsemantics-preview
-    char b1[512], b2[512], b3[512], b4[512];
-    snprintf(b1, sizeof b1, "%spersonsemantics-preview.H11.E5.espresso.bundle", IB);
-    snprintf(b2, sizeof b2, "%spersonsemantics-preview.H11.E5.espresso.bundle/H11.bundle", IB);
-    snprintf(b3, sizeof b3, "%spersonsemantics-preview.H11.E5.espresso.bundle/H11.bundle/H11.e5", IB);
-    snprintf(b4, sizeof b4, "%spersonsemantics-preview.H11.E5.espresso.bundle/H11.bundle/main/segment_0__ane/net.hwx", IB);
-    cands[nc++] = b1; cands[nc++] = b2; cands[nc++] = b3; cands[nc++] = b4;
-    // second bundle for good measure
-    snprintf(b1, sizeof b1, "%spersonsemantics-u8-v3.H11.E5.espresso.bundle/H11.bundle/H11.e5", IB);
-    cands[nc++] = b1;
-    snprintf(b2, sizeof b2, "%ssmartcam_5_2_0.H11.E5.espresso.bundle/H11.bundle/H11.e5", IB);
-    cands[nc++] = b2;
+    // E5 bundle forms - DISTINCT buffers (reuse corrupted earlier cands)
+    static char cb[8][512];
+    snprintf(cb[0], 512, "%spersonsemantics-preview.H11.E5.espresso.bundle", IB);
+    snprintf(cb[1], 512, "%spersonsemantics-preview.H11.E5.espresso.bundle/H11.bundle", IB);
+    snprintf(cb[2], 512, "%spersonsemantics-preview.H11.E5.espresso.bundle/H11.bundle/H11.e5", IB);
+    snprintf(cb[3], 512, "%spersonsemantics-preview.H11.E5.espresso.bundle/H11.bundle/main/segment_0__ane/net.hwx", IB);
+    snprintf(cb[4], 512, "%spersonsemantics-u8-v3.H11.E5.espresso.bundle", IB);
+    snprintf(cb[5], 512, "%spersonsemantics-u8-v3.H11.E5.espresso.bundle/H11.bundle/H11.e5", IB);
+    snprintf(cb[6], 512, "%ssmartcam_5_2_0.H11.E5.espresso.bundle", IB);
+    snprintf(cb[7], 512, "%ssmartcam_5_2_0.H11.E5.espresso.bundle/H11.bundle/H11.e5", IB);
+    for (int i = 0; i < 8; i++) cands[nc++] = cb[i];
     // arg-permutation sweep on the best candidate (H11.e5)
-    best =
-        "/System/Library/ImagingNetworks/"
-        "personsemantics-preview.H11.E5.espresso.bundle/H11.bundle/H11.e5";
+    best = cb[0];   // .bundle directory - most likely libCreate input
     for (int ci = 0; ci < nc; ci++) {
         lib = NULL; rc = -1;
         typedef int32_t (*lc_t)(const char *, void *);
