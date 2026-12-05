@@ -4759,6 +4759,27 @@ have_lib:;
             sum_line("e5rt:   %-62s -> %p", ps[i], s2[n2]);
             n2++;
         }
+        // extra candidates: surface/iosurface binds + indexed port getters
+        static const char *xs[] = {
+            "e5rt_execution_stream_operation_get_input_port",
+            "e5rt_execution_stream_operation_get_output_port",
+            "e5rt_execution_stream_operation_get_extern_input_port",
+            "e5rt_execution_stream_operation_get_extern_output_port",
+            "e5rt_surface_object_alloc",
+            "e5rt_surface_object_create_with_iosurface",
+            "e5rt_surface_object_create_with_surface",
+            "e5rt_io_port_bind_iosurface",
+            "e5rt_io_port_bind_surface",
+            "e5rt_execution_stream_operation_bind_input_port",
+            "e5rt_program_function_get_extern_input_port_names",
+            "e5rt_program_function_get_extern_output_port_names",
+            "e5rt_buffer_object_create_with_iosurface",
+            "e5rt_buffer_object_create",
+            NULL };
+        for (int i = 0; xs[i]; i++) {
+            void *x = dlsym(esp, xs[i]);
+            sum_line("e5rt:   x %-60s -> %p", xs[i], x);
+        }
     }
     // extern port counts: guess (func, &count)
     if (s2[13]) {
@@ -4853,49 +4874,138 @@ have_lib:;
                 }
             }
         }
-        // if we got ports: alloc+bind buffers, stream, execute
+        // --- MLE5 port introspection (exported C++ helpers in Espresso) ---
+        void *sup = dlsym(esp, "_Z26MLE5PortSupportsBufferTypeP12e5rt_io_port25e5rt_buffer_object_type_t");
+        void *tdf = dlsym(esp, "_Z22MLE5TensorDescriptorOfP12e5rt_io_port");
+        void *sdf = dlsym(esp, "_Z23MLE5SurfaceDescriptorOfP12e5rt_io_port");
+        void *bbf = dlsym(esp, "_Z23MLE5BufferObjectBoundToP12e5rt_io_port");
+        if (!sup) sup = dlsym(RTLD_DEFAULT, "_Z26MLE5PortSupportsBufferTypeP12e5rt_io_port25e5rt_buffer_object_type_t");
+        if (!tdf) tdf = dlsym(RTLD_DEFAULT, "_Z22MLE5TensorDescriptorOfP12e5rt_io_port");
+        if (!sdf) sdf = dlsym(RTLD_DEFAULT, "_Z23MLE5SurfaceDescriptorOfP12e5rt_io_port");
+        if (!bbf) bbf = dlsym(RTLD_DEFAULT, "_Z23MLE5BufferObjectBoundToP12e5rt_io_port");
+        sum_line("e5rt: MLE5 sup=%p tdesc=%p sdesc=%p bbnd=%p", sup, tdf, sdf, bbf);
+        {
+            void *pp[3] = { inport[0], outport[0], outport[1] };
+            const char *pnm[3] = { "in0", "out0", "out1" };
+            for (int k = 0; k < 3; k++) {
+                void *pt = pp[k]; if (!pt) continue;
+                if (sup) {
+                    typedef int (*sb_t)(void *, int);
+                    char sb[80]; int so = 0;
+                    for (int t = 0; t < 4; t++) {
+                        int v = ((sb_t)sup)(pt, t);
+                        so += snprintf(sb + so, sizeof(sb) - so, " t%d=%d", t, v);
+                    }
+                    sum_line("e5rt: %s supports%s", pnm[k], sb);
+                }
+                if (tdf) {
+                    typedef void *(*td_t)(void *);
+                    void *d = ((td_t)tdf)(pt);
+                    sum_line("e5rt: %s tdesc=%p", pnm[k], d);
+                    if (d) {
+                        char hx[420]; int ho = 0;
+                        uint8_t *bp = (uint8_t *)d;
+                        for (int j = 0; j < 0x60 && ho < 400; j++)
+                            ho += snprintf(hx + ho, sizeof(hx) - ho, "%02x", bp[j]);
+                        sum_line("e5rt: %s tdesc.raw=%s", pnm[k], hx);
+                        if (s2[22]) {
+                            typedef int32_t (*tsz_t)(void *, uint64_t *);
+                            uint64_t tv = 0;
+                            int32_t trc = ((tsz_t)s2[22])(d, &tv);
+                            sum_line("e5rt: %s tdesc.get_size rc=%#x v=%llu",
+                                     pnm[k], trc, (unsigned long long)tv);
+                        }
+                        if (s2[23]) {
+                            typedef int32_t (*tsh_t)(void *, uint64_t *, uint32_t *);
+                            uint64_t dims[8] = {0}; uint32_t nd = 0;
+                            int32_t trc = ((tsh_t)s2[23])(d, dims, &nd);
+                            sum_line("e5rt: %s tdesc.get_shape rc=%#x nd=%u d=%llu,%llu,%llu,%llu",
+                                     pnm[k], trc, nd,
+                                     (unsigned long long)dims[0],
+                                     (unsigned long long)dims[1],
+                                     (unsigned long long)dims[2],
+                                     (unsigned long long)dims[3]);
+                        }
+                    }
+                }
+                if (sdf) {
+                    typedef void *(*sd_t)(void *);
+                    void *d = ((sd_t)sdf)(pt);
+                    sum_line("e5rt: %s sdesc=%p", pnm[k], d);
+                    if (d) {
+                        char hx[200]; int ho = 0;
+                        uint8_t *bp = (uint8_t *)d;
+                        for (int j = 0; j < 0x40 && ho < 190; j++)
+                            ho += snprintf(hx + ho, sizeof(hx) - ho, "%02x", bp[j]);
+                        sum_line("e5rt: %s sdesc.raw=%s", pnm[k], hx);
+                    }
+                }
+                if (bbf) {
+                    typedef void *(*bb_t)(void *);
+                    void *b = ((bb_t)bbf)(pt);
+                    sum_line("e5rt: %s boundBuf=%p", pnm[k], b);
+                }
+            }
+        }
+        // if we got ports: alloc+bind buffers (type x size sweep), stream, execute
         if ((ih || oh) && s2[7] && s2[8] && s2[9] && s2[10] && s2[11]
             && s2[12]) {
             typedef int32_t (*ba_t)(void *, uint64_t, uint32_t);
             typedef int32_t (*gd_t)(void *, void **);
             typedef int32_t (*bb_t)(void *, void *);
             typedef int32_t (*se_t)(void *);
-            // bind: size sweep type=0 (CPU buf) - port likely wants exact size
+            // bind: sweep buffer TYPE 0/1/2 x sizes - espresso ports may
+            // require IOSurface-backed buffers (type 2)
             static const uint64_t szs[] = {
-                0x10000,0x20000,0x40000,0x80000,0xC0000,0x100000,0x140000,
-                0x180000,0x200000,0x280000,0x300000,0x380000,0x400000,
-                0x500000,0x600000,0x800000,0xA00000,0xC00000,0x1000000 };
+                0x1000,0x2000,0x4000,0x8000,0x10000,0x20000,0x40000,0x80000,
+                0xC0000,0x100000,0x140000,0x180000,0x200000,0x280000,0x300000,
+                0x400000,0x600000,0x800000,0x1000000 };
             for (int i = 0; i < ih && i < 8; i++) {
                 int bound = 0;
-                for (unsigned s = 0; s < sizeof(szs)/sizeof(szs[0]) && !bound; s++) {
-                    inbuf[i] = NULL;
-                    rc = ((ba_t)s2[10])(&inbuf[i], szs[s], 0);
-                    if (rc != 0 || !inbuf[i]) continue;
-                    rc = ((bb_t)s2[12])(inport[i], inbuf[i]);
-                    if (rc == 0) { bound = 1;
-                        sum_line("e5rt: inport[%d] BIND OK size=%#llx buf=%p",
-                                 i, (unsigned long long)szs[s], inbuf[i]); }
-                    else if (s == 0 || szs[s] == 0x100000)
-                        sum_line("e5rt: inport[%d] bind sz=%#llx rc=%#x",
-                                 i, (unsigned long long)szs[s], rc);
+                for (int t = 0; t < 3 && !bound; t++) {
+                    int32_t last = -1; int nfail = 0;
+                    for (unsigned s = 0; s < sizeof(szs)/sizeof(szs[0]); s++) {
+                        inbuf[i] = NULL;
+                        rc = ((ba_t)s2[10])(&inbuf[i], szs[s], (uint32_t)t);
+                        if (rc != 0 || !inbuf[i]) { last = rc; nfail++;
+                            if (nfail == 1)
+                                sum_line("e5rt: inport[%d] t%d alloc rc=%#x", i, t, rc);
+                            continue; }
+                        rc = ((bb_t)s2[12])(inport[i], inbuf[i]);
+                        if (rc == 0) { bound = 1;
+                            sum_line("e5rt: inport[%d] BIND OK type=%d size=%#llx buf=%p",
+                                     i, t, (unsigned long long)szs[s], inbuf[i]); }
+                        else { last = rc;
+                            if (s == 0 || szs[s] == 0x100000)
+                                sum_line("e5rt: inport[%d] t%d bind sz=%#llx rc=%#x",
+                                         i, t, (unsigned long long)szs[s], rc); }
+                    }
+                    if (!bound)
+                        sum_line("e5rt: inport[%d] type=%d all-fail lastrc=%#x", i, t, last);
                 }
-                if (!bound) sum_line("e5rt: inport[%d] bind FAILED all sizes", i);
+                if (!bound) sum_line("e5rt: inport[%d] bind FAILED all types", i);
             }
             for (int i = 0; i < oh && i < 8; i++) {
                 int bound = 0;
-                for (unsigned s = 0; s < sizeof(szs)/sizeof(szs[0]) && !bound; s++) {
-                    outbuf[i] = NULL;
-                    rc = ((ba_t)s2[10])(&outbuf[i], szs[s], 0);
-                    if (rc != 0 || !outbuf[i]) continue;
-                    rc = ((bb_t)s2[12])(outport[i], outbuf[i]);
-                    if (rc == 0) { bound = 1;
-                        sum_line("e5rt: outport[%d] BIND OK size=%#llx buf=%p",
-                                 i, (unsigned long long)szs[s], outbuf[i]); }
-                    else if (s == 0 || szs[s] == 0x100000)
-                        sum_line("e5rt: outport[%d] bind sz=%#llx rc=%#x",
-                                 i, (unsigned long long)szs[s], rc);
+                for (int t = 0; t < 3 && !bound; t++) {
+                    int32_t last = -1;
+                    for (unsigned s = 0; s < sizeof(szs)/sizeof(szs[0]); s++) {
+                        outbuf[i] = NULL;
+                        rc = ((ba_t)s2[10])(&outbuf[i], szs[s], (uint32_t)t);
+                        if (rc != 0 || !outbuf[i]) { last = rc; continue; }
+                        rc = ((bb_t)s2[12])(outport[i], outbuf[i]);
+                        if (rc == 0) { bound = 1;
+                            sum_line("e5rt: outport[%d] BIND OK type=%d size=%#llx buf=%p",
+                                     i, t, (unsigned long long)szs[s], outbuf[i]); }
+                        else { last = rc;
+                            if (s == 0 || szs[s] == 0x100000)
+                                sum_line("e5rt: outport[%d] t%d bind sz=%#llx rc=%#x",
+                                         i, t, (unsigned long long)szs[s], rc); }
+                    }
+                    if (!bound)
+                        sum_line("e5rt: outport[%d] type=%d all-fail lastrc=%#x", i, t, last);
                 }
-                if (!bound) sum_line("e5rt: outport[%d] bind FAILED all sizes", i);
+                if (!bound) sum_line("e5rt: outport[%d] bind FAILED all types", i);
             }
             rc = ((int32_t (*)(void *, void *))s2[7])(&stream, NULL);  // try (out,x)
             sum_line("e5rt: streamCreate(1arg) rc=%#x stream=%p", rc, stream);
@@ -4913,6 +5023,20 @@ have_lib:;
                 sum_line("e5rt: encodeOp rc=%#x", rc);
                 rc = ((se_t)s2[9])(stream);
                 sum_line("e5rt: executeSync rc=%#x", rc);
+                if (rc == 0) {
+                    typedef int32_t (*gp_t)(void *, void **);
+                    for (int i = 0; i < oh && i < 8; i++) {
+                        void *dp = NULL;
+                        if (outbuf[i] && s2[11] &&
+                            ((gp_t)s2[11])(outbuf[i], &dp) == 0 && dp) {
+                            char hx[200]; int ho = 0;
+                            uint8_t *bp = (uint8_t *)dp;
+                            for (int j = 0; j < 64 && ho < 190; j++)
+                                ho += snprintf(hx + ho, sizeof(hx) - ho, "%02x", bp[j]);
+                            sum_line("e5rt: outbuf[%d] data=%s", i, hx);
+                        }
+                    }
+                }
             }
         }
     }
