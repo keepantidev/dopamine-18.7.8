@@ -4139,6 +4139,8 @@ static void ane_req_probe(void)
 // field_18/procedureId in-bounds values change kr. No heap corruption.
 static void ane_safe_probe(void)
 {
+    // mirror sum_line -> log file so diagnostics are pullable via AFC
+#define sum_line(...) do { char _sb[512]; snprintf(_sb, sizeof(_sb), __VA_ARGS__); log_line("%s\n", _sb); } while(0)
     log_line("[i] anesafe: SAFE ANE probe start (valid reqs only)\n");
     static void *ane_fw;
     if (!ane_fw)
@@ -4260,6 +4262,7 @@ static void ane_safe_probe(void)
     free(rq);
     IOServiceClose(conn);
     log_line("[i] anesafe: done\n");
+#undef sum_line
 }
 
 // ===== CVE-2026-28819: Skywalk/AppleBCM packet_copy OOB write =====
