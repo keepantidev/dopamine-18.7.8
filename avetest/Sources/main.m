@@ -4312,6 +4312,25 @@ static void anehwx_probe(void)
     } @catch (...) {}
     sum_line("anehwx: aneSubType=%s", sub ? sub.UTF8String : "?");
 
+    // 1b. dump all methods of _ANEModel / _ANEClient to find raw-hwx loader
+    {
+        unsigned int mc = 0; Method *ml = NULL;
+        for (int cls_i = 0; cls_i < 2; cls_i++) {
+            Class c = cls_i ? CL : MD;
+            const char *cn = class_getName(c);
+            ml = class_copyMethodList(object_getClass(c), &mc); // class methods
+            for (unsigned i = 0; i < mc; i++)
+                sum_line("anehwx:   +[%s %s]", cn,
+                         sel_getName(method_getName(ml[i])));
+            free(ml); ml = NULL;
+            ml = class_copyMethodList(c, &mc);                // instance methods
+            for (unsigned i = 0; i < mc; i++)
+                sum_line("anehwx:   -[%s %s]", cn,
+                         sel_getName(method_getName(ml[i])));
+            free(ml); ml = NULL;
+        }
+    }
+
     // 2. dump magic/cpu/subtype of every system .hwx + our ane_hwx.bin
     imgdir = @"/System/Library/ImagingNetworks";
     files = [[NSFileManager defaultManager]
