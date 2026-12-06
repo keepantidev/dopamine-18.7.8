@@ -4565,7 +4565,8 @@ static uint32_t hwx_probe_cpussubtype(void)
         [b load];
         Class c = NSClassFromString(@"_ANEDeviceInfo");
         NSString *aneSub = nil;
-        @try { aneSub = [c aneSubType]; } @catch (...) {}
+        @try { aneSub = ((NSString *(*)(id,SEL))objc_msgSend)(
+                    (id)c, @selector(aneSubType)); } @catch (...) {}
         if (!aneSub.length) { log_line("hwxload: no aneSubType\n"); return 0; }
         NSString *want = aneSub.uppercaseString;
         NSString *dir = @"/System/Library/ImagingNetworks";
@@ -4670,7 +4671,8 @@ static void hwxload_probe(void)
         Class ANEModel = NSClassFromString(@"_ANEModel");
         Class ANEClient = NSClassFromString(@"_ANEClient");
         if (!ANEModel || !ANEClient) { sum_line("hwxload: classes missing"); return; }
-        id anec = [ANEClient sharedConnection];
+        id anec = ((id (*)(id,SEL))objc_msgSend)(
+            (id)ANEClient, @selector(sharedConnection));
         if (!anec) { sum_line("hwxload: no sharedConnection"); return; }
 
         char trav[0x2000];
