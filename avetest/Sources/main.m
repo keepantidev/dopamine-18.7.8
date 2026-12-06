@@ -4916,8 +4916,9 @@ static void cve43748_probe(void)
             IOSurfaceRef s = cve_make_surface(CVE_IN_SURF,
                                               (uint8_t)(0x41 + (i & 0xf)));
             if (!s) { log_line("cve43748: IOSurfaceCreate in %u fail\n", i); break; }
-            id so = ((id (*)(id,SEL,id))objc_msgSend)(
-                (id)scls, @selector(objectWithIOSurface:), s);
+            id so = ((id (*)(id,SEL,void *))objc_msgSend)(
+                (id)scls, @selector(objectWithIOSurface:),
+                (__bridge void *)s);
             CFRelease(s);
             if (!so) break;
             [inputs addObject:so];
@@ -4927,8 +4928,9 @@ static void cve43748_probe(void)
         for (uint32_t i = 0; i < CVE_OUT_COUNT; i++) {
             IOSurfaceRef s = cve_make_surface(CVE_OUT_SURF, 0x61);
             if (!s) break;
-            id so = ((id (*)(id,SEL,id))objc_msgSend)(
-                (id)scls, @selector(objectWithIOSurface:), s);
+            id so = ((id (*)(id,SEL,void *))objc_msgSend)(
+                (id)scls, @selector(objectWithIOSurface:),
+                (__bridge void *)s);
             CFRelease(s);
             if (!so) break;
             [outputs addObject:so];
