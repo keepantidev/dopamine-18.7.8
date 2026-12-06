@@ -5539,10 +5539,80 @@ have_lib:;
                                             sd2 = sd3;
                                     }
                                     void *sobj = NULL;
+                                    uint64_t dw = 0, dh = 0, dfmt = 0,
+                                             dpl = 0, dsl = 0;
+                                    if (sd2 && sigsetjmp(g_e5jb, 1) == 0) {
+                                        typedef int32_t (*sg_t)(void *, uint64_t *);
+                                        if (e_sdw)  ((sg_t)e_sdw)(sd2, &dw);
+                                        if (e_sdh)  ((sg_t)e_sdh)(sd2, &dh);
+                                        if (e_sdfmt)((sg_t)e_sdfmt)(sd2, &dfmt);
+                                        void *e_spc = dlsym(esp,
+                                            "e5rt_surface_desc_get_plane_count");
+                                        void *e_ssc = dlsym(esp,
+                                            "e5rt_surface_desc_get_slice_count");
+                                        if (e_spc) ((sg_t)e_spc)(sd2, &dpl);
+                                        if (e_ssc) ((sg_t)e_ssc)(sd2, &dsl);
+                                        sum_line("e5rt: fnlvl sdesc w=%llu h=%llu "
+                                                 "fmt=%#llx planes=%llu slices=%llu",
+                                                 (unsigned long long)dw,
+                                                 (unsigned long long)dh,
+                                                 (unsigned long long)dfmt,
+                                                 (unsigned long long)dpl,
+                                                 (unsigned long long)dsl);
+                                    }
                                     if (sd2 && e_sa && sigsetjmp(g_e5jb, 1) == 0) {
                                         typedef int32_t (*sa_t)(void **, void *, uint32_t);
                                         int32_t y = ((sa_t)e_sa)(&sobj, sd2, 0);
                                         sum_line("e5rt: fnlvl salloc rc=%#x obj=%p", y, sobj);
+                                    }
+                                    // IOSurface route: build surface matching
+                                    // descriptor EXACTLY (ValidateSurfaceObject
+                                    // checks planes/w/h/4cc-format/row-strides)
+                                    if (!sobj && sd2 && dw && dh &&
+                                        (e_soi || e_csoi) && sigsetjmp(g_e5jb, 1) == 0) {
+                                        // SurfaceFormat enum -> 4cc map
+                                        // (reversed from CVPB4ccToSurfaceFormat)
+                                        static const uint32_t fmt2cc[] = {
+                                            0,0x4c303038,0x42475241,0x52474241,
+                                            0x32433038,0x34343466,0,0x4c303068,
+                                            0,0x68646570,0,0x52476641,0,
+                                            0x78343230,0x70663230,0,0,
+                                            0x264c3136,0,0x2d4c3068,0x2f4c3068,
+                                            0x7c4c3068,0x26424741,0,0x2f424741,
+                                            0x7c424741,0,0,0,0x26387630,
+                                            0x32433068,0x2a234c68,0x2a264c68 };
+                                        uint32_t pf = dfmt < 34 ? fmt2cc[dfmt] : 0;
+                                        uint32_t pfs[6] = { pf, (uint32_t)dfmt,
+                                            0x42475241, 0x30323459,
+                                            0x4c303038, 0x52474241 };
+                                        for (int fi = 0; fi < 6 && !sobj; fi++) {
+                                            NSDictionary *pd = @{
+                                                (id)kIOSurfaceWidth: @(dw),
+                                                (id)kIOSurfaceHeight: @(dh),
+                                                (id)kIOSurfaceBytesPerElement: @4,
+                                                (id)kIOSurfacePixelFormat: @(pfs[fi]) };
+                                            IOSurfaceRef isr = IOSurfaceCreate(
+                                                (__bridge CFDictionaryRef)pd);
+                                            if (!isr) continue;
+                                            for (int vi = 0; vi < 2 && !sobj; vi++) {
+                                                void *sf = vi ? e_csoi : e_soi;
+                                                if (!sf) continue;
+                                                typedef int32_t (*so2_t)(void *, void *);
+                                                int32_t arc = ((so2_t)sf)(&sobj, isr);
+                                                sum_line("e5rt: fnlvl %s fi%d pf=%#x rc=%#x obj=%p",
+                                                         vi ? "csoi" : "soi", fi,
+                                                         pfs[fi], arc, sobj);
+                                            }
+                                            if (sobj && s2[30] &&
+                                                sigsetjmp(g_e5jb, 1) == 0) {
+                                                typedef int32_t (*sb_t)(void *, void *);
+                                                int32_t y = ((sb_t)s2[30])(fp, sobj);
+                                                sum_line("e5rt: fnlvl iosbind rc=%#x err=%s",
+                                                         y, y ? E5_LASTERR() : "-");
+                                                if (y != 0) sobj = NULL;
+                                            } else if (sobj) sobj = NULL;
+                                            CFRelease(isr);
+                                        }
                                     }
                                     if (sobj && s2[30] && sigsetjmp(g_e5jb, 1) == 0) {
                                         typedef int32_t (*sb_t)(void *, void *);
