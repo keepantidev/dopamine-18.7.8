@@ -4596,16 +4596,17 @@ static NSArray *hwx_system_candidates(uint32_t *subOut)
     return out;
 }
 
-// patch + write + loadModel one hwx file; returns programHandle or 0
+// patch + write + loadModel one hwx file; returns programHandle or 0.
+// doPatch=0 -> verbatim copy (system hwx may not need weightBufs patches).
 static unsigned long long hwxload_try(NSString *src, uint32_t subtype,
-                                      const char *tag)
+                                      const char *tag, int doPatch)
 {
     @autoreleasepool {
         NSData *raw = [NSData dataWithContentsOfFile:src];
         if (!raw || raw.length < 0x100) {
             log_line("hwxload[%s]: no data (%@)\n", tag, src); return 0;
         }
-        size_t msz = raw.length + 0x10000;
+        size_t msz = raw.length + (doPatch ? 0x10000 : 0x1000);
         uint8_t *mh = calloc(1, msz);
         memcpy(mh, raw.bytes, raw.length);
         struct mach_header *h = (struct mach_header *)mh;
@@ -4613,8 +4614,9 @@ static unsigned long long hwxload_try(NSString *src, uint32_t subtype,
             log_line("hwxload[%s]: bad magic %#x\n", tag, h->magic);
             free(mh); return 0;
         }
-        if (subtype) h->cpusubtype = subtype;
+        if (doPatch && subtype) h->cpusubtype = subtype;
         long initOff = -1;
+        if (doPatch) {
         struct load_command *lc = (struct load_command *)(mh + 1);
         for (int i = 0; i < h->ncmds; i++,
              lc = (struct load_command *)((char *)lc + lc->cmdsize)) {
@@ -4640,9 +4642,10 @@ static unsigned long long hwxload_try(NSString *src, uint32_t subtype,
                     *(uint64_t *)((char *)lc + 0x830 + 0x10) = arc4random();
             }
         }
-        if (initOff > 0 && initOff + 0x4000 <= (long)msz)
+        }
+        if (doPatch && initOff > 0 && initOff + 0x4000 <= (long)msz)
             memset(mh + initOff, 0, 0x4000);
-        size_t outsz = raw.length + 0x10000;
+        size_t outsz = raw.length + (doPatch ? 0x10000 : 0x1000);
 
         NSString *mp = [NSTemporaryDirectory()
             stringByAppendingPathComponent:
@@ -4717,11 +4720,20 @@ static void hwxload_probe(void)
     [cands addObjectsFromArray:sys];
 
     unsigned long long ph = 0;
+    // ours first (needs patch), then system files verbatim, then patched
     for (NSUInteger i = 0; i < cands.count && !ph; i++) {
         char tag[32]; snprintf(tag, sizeof tag, "c%lu", (unsigned long)i);
         NSString *p = cands[i];
-        log_line("hwxload: try %s (%s)\n", tag, p.lastPathComponent.UTF8String);
-        ph = hwxload_try(p, subtype, tag);
+        BOOL ours = (i == 0);
+        log_line("hwxload: try %s%s (%s)\n", tag, ours ? "" : " raw",
+                 p.lastPathComponent.UTF8String);
+        ph = hwxload_try(p, subtype, tag, ours ? 1 : 0);
+        if (!ph && !ours) {
+            snprintf(tag, sizeof tag, "p%lu", (unsigned long)i);
+            log_line("hwxload: try %s patched (%s)\n", tag,
+                     p.lastPathComponent.UTF8String);
+            ph = hwxload_try(p, subtype, tag, 1);
+        }
     }
     if (ph) {
         log_line("[!!!] hwxload: PROGRAM HANDLE = %#llx\n", ph);
